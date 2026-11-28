@@ -895,6 +895,7 @@ export class MetaSocialMessageService {
 
     let sessionId: string;
     let inboundMessageCount: number;
+    let recoveredConcurrentSession = false;
 
     if (existingSession) {
       sessionId =
@@ -980,20 +981,52 @@ export class MetaSocialMessageService {
         .select('id')
         .single();
 
-      if (
-        createError ||
-        !createdSession
-      ) {
-        throw new Error(
-          `No se pudo crear sesión Instagram: ${
-            createError?.message ||
-            'sin respuesta'
-          }`,
-        );
-      }
+      if (createError?.code === '23505') {
+        // Meta may deliver simultaneous webhook requests for the same
+        // customer. A competing request created this session first.
+        // Reuse it rather than dropping the incoming message.
+        const { data: concurrent, error: lookupError } = await client
+          .from('social_conversation_sessions')
+          .select('id, inbound_message_count')
+          .eq('company_id', input.companyId)
+          .eq('channel', 'instagram')
+          .eq('external_customer_id', input.senderId)
+          .maybeSingle();
 
-      sessionId =
-        String(createdSession.id);
+        if (lookupError || !concurrent) {
+          throw new Error(
+            `No se pudo recuperar la sesión Instagram creada simultáneamente: ${lookupError?.message || 'sin sesión'}`,
+          );
+        }
+
+        sessionId = String(concurrent.id);
+        recoveredConcurrentSession = true;
+        inboundMessageCount =
+          Math.max(0, Number(concurrent.inbound_message_count) || 0) + 1;
+        const { error: updateError } = await client
+          .from('social_conversation_sessions')
+          .update({
+            display_name: resolvedDisplayName || undefined,
+            username: resolvedUsername || undefined,
+            profile_picture_url: resolvedProfilePictureUrl || undefined,
+            inbound_message_count: inboundMessageCount,
+            last_message_at: now,
+            updated_at: now,
+          })
+          .eq('id', sessionId)
+          .eq('company_id', input.companyId);
+
+        if (updateError) {
+          throw new Error(`No se pudo actualizar sesión concurrente Instagram: ${updateError.message}`);
+        }
+      } else {
+        if (createError || !createdSession) {
+          throw new Error(
+            `No se pudo crear sesión Instagram: ${createError?.message || 'sin respuesta'}`,
+          );
+        }
+        sessionId = String(createdSession.id);
+      }
     }
 
     const { error: messageError } =
@@ -1028,7 +1061,7 @@ export class MetaSocialMessageService {
       );
     }
 
-    if (existingSession) {
+    if (existingSession || recoveredConcurrentSession) {
       const currentPending =
         await client
           .from(
