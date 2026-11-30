@@ -5625,7 +5625,8 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
         ) && typeof handoff.temporary_customer_message === 'string' &&
           Boolean(handoff.temporary_customer_message.trim());
         const verifiedMessage = this.humanAttentionMessage(updatedSession);
-        const customerMessage = updatedSession.attentionStatus === 'waiting'
+        const customerMessage =
+          updatedSession.attentionStatus === 'waiting' || temporaryNoticeActive
           ? verifiedMessage
           : customCustomerMessage
             ? `${customCustomerMessage}${!temporaryNoticeActive &&
