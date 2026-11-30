@@ -20,6 +20,7 @@ type Configuration = {
   humanAttentionEnabled: boolean;
   autoReturnToAiHours: number;
   outsideHoursMessage: string;
+  temporaryHandoffUntil: string;
   advisorsCanTakeAi: boolean;
   aiTakeAfterMinutes: number;
   hours: Day[];
@@ -218,6 +219,25 @@ export default function Page() {
                   }
                   placeholder="Nuestro equipo te atenderá dentro del horario de atención."
                 />
+              </label>
+              <label>
+                Aplicar este mensaje también a los chats pendientes sin mencionar
+                el horario, hasta la fecha indicada (opcional)
+                <input
+                  type="date"
+                  value={configuration.temporaryHandoffUntil || ''}
+                  onChange={(event) =>
+                    setConfiguration({
+                      ...configuration,
+                      temporaryHandoffUntil: event.target.value,
+                    })
+                  }
+                />
+                <small>
+                  Temporal y exclusivo de esta empresa. No cambia el horario real,
+                  la disponibilidad de asesores ni las reglas de transferencia.
+                  Una vez vencida la fecha, MW1 vuelve a usar el mensaje habitual.
+                </small>
               </label>
             </article>
 
