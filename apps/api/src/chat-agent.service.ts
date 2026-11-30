@@ -2373,6 +2373,11 @@ export class ChatAgentService {
       return 'Daviplata';
     }
 
+    if (normalized === 'pse' || normalized === 'p s e') {
+      // PSE is a distinct payment rail; it is never a bank transfer.
+      return 'PSE';
+    }
+
     if (normalized === 'addi') {
       return 'Addi';
     }
@@ -2441,11 +2446,23 @@ export class ChatAgentService {
           )
         : '';
 
-    const paymentMethod =
-      typeof args.payment_method === 'string'
-        ? this.normalizePaymentMethodForContext(
-            args.payment_method,
-          )
+    // The model can confuse a PSE selection with a manual bank
+    // transfer. Reconcile with the customer's actual latest message.
+    const recentPaymentMessages =
+      await this.agentSessionRuntimeService.getRecentMessages(
+        currentSession.id, 8,
+      );
+    const lastInboundPayment = [...recentPaymentMessages]
+      .reverse()
+      .find((message) => message.sender === 'customer')?.message ?? '';
+    const selectedPse =
+      /\b(?:pago|pagar|pagare|pagaria|cancelar(?:lo|la)?)\s+(?:por|con|mediante)\s+pse\b/
+        .test(this.normalizeText(lastInboundPayment));
+
+    const paymentMethod = selectedPse
+      ? 'PSE'
+      : typeof args.payment_method === 'string'
+        ? this.normalizePaymentMethodForContext(args.payment_method)
         : '';
 
     const rawDeliveryMethod =
@@ -3536,6 +3553,8 @@ export class ChatAgentService {
       '- Cuando la persona responda la ciudad después de esa pregunta, retoma la consulta original sobre medios de pago: presenta únicamente las opciones realmente aplicables para esa ubicación. No cambies el tema a costo de envío salvo que la persona también lo haya preguntado.',
       '- Una opción condicionada por ciudad o cobertura solo puede presentarse como disponible cuando las instrucciones activas de la empresa la confirmen para esa ubicación. Nunca deduzcas disponibilidad porque la ciudad tenga envíos generales, porque exista una tarifa general o porque la configuración no la prohíba expresamente.',
       '- Si la configuración no confirma positivamente una opción condicionada para la ubicación actual, no la ofrezcas ni generes checkout usando esa opción.',
+      '- PSE es un medio de pago electrónico diferente de una transferencia bancaria manual. Si el cliente dice “Pago por PSE”, jamás lo registres como transferencia bancaria. Comprueba si PSE está habilitado en Medios de pago de la empresa; si no aparece, explica que no está configurado y ofrece las opciones configuradas, sin transferir ni inventar un enlace.',
+      '- Si el cliente comparte otra foto con intención de agregarla durante una compra en curso, primero identifica ese producto y pide únicamente la talla o variante faltante. Un mensaje posterior sobre el pago no elimina el producto pendiente de agregar: conserva el carrito real y no envíes checkout parcial.',
       '- Cuando seleccione un medio, habla únicamente de ese medio y usa get_cart antes de responder.',
       '- Después de seleccionar el medio, ejecuta el siguiente paso configurado para ESE medio sin pedir permiso adicional. No confundas “medio seleccionado” con “checkout inmediato”: algunos medios pueden requerir un pago externo o comprobante antes del checkout, mientras otros continúan directamente al checkout.',
       '- No impongas una pregunta adicional antes del checkout. Sigue las instrucciones de checkout configuradas por la empresa y el estado real de la compra.',
@@ -5519,9 +5538,23 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
           .normalize('NFD')
           .replace(/[\u0300-\u036f]/g, '');
 
+        // The model's summary cannot assert that the customer asked
+        // for a human. Verify this against actual incoming history.
+        const handoffHistory =
+          await this.agentSessionRuntimeService.getRecentMessages(
+            handoffSession.id, 8,
+          );
+        const lastCustomerHandoffMessage = this.normalizeText(
+          [...handoffHistory]
+            .reverse()
+            .find((message) => message.sender === 'customer')?.message ?? '',
+        );
         const explicitHumanRequest =
-          /\b(asesor|humano|persona real|agente humano)\b/.test(
-            reasonText,
+          /\b(?:asesor|humano|persona real|agente humano)\b/.test(
+            lastCustomerHandoffMessage,
+          ) &&
+          !/\b(?:no quiero|sin|no necesito)\s+(?:un\s+)?(?:asesor|humano)\b/.test(
+            lastCustomerHandoffMessage,
           );
 
         const looksLikeResolvableCommercialHandoff =
@@ -5538,7 +5571,11 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
             shippingStatus === 'needs_city' ||
             shippingStatus === 'needs_payment' ||
             shippingStatus === 'needs_delivery_method' ||
-            shippingStatus === 'defer_to_checkout'
+            shippingStatus === 'defer_to_checkout' ||
+            shippingStatus === 'ambiguous' ||
+            shippingStatus === 'unavailable' ||
+            shippingStatus === 'not_configured' ||
+            shippingStatus === 'waiting_for_cart'
           )
         ) {
           return {
@@ -5553,9 +5590,11 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
                     ? 'ask_delivery_method'
                     : shippingStatus === 'resolved'
                       ? 'continue_sale_with_resolved_shipping'
-                      : 'continue_checkout_flow',
+                      : shippingStatus === 'defer_to_checkout'
+                        ? 'continue_checkout_flow'
+                        : 'resolve_missing_purchase_detail',
             error:
-              'No se permite transferir este caso todavía porque el flujo comercial puede continuar con la configuración y herramientas disponibles.',
+              'No transfieras la venta por una cotización de envío ambigua o por un pago todavía sin configurar. Conserva el carrito, pide solamente la variante pendiente o aclara el medio de pago usando las opciones de la empresa. No inventes total ni tarifa.',
             sale_context: handoffSaleContext,
           };
         }
@@ -5640,6 +5679,31 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
       if (name === 'create_checkout_link') {
         let currentSession =
           await this.agentSessionRuntimeService.getSessionById(session.id);
+
+        const selectedPayment =
+          this.readSaleContext(currentSession.context).payment_method;
+        if (selectedPayment === 'PSE') {
+          const company = await this.conversationMemoryService
+            .getCompanyProfileById(currentSession.companyId);
+          const commercial = company.settings.commercial_flow &&
+            typeof company.settings.commercial_flow === 'object' &&
+            !Array.isArray(company.settings.commercial_flow)
+              ? company.settings.commercial_flow as JsonObject : {};
+          const paymentRules =
+            typeof commercial.payment_instructions === 'string'
+              ? this.normalizeText(commercial.payment_instructions)
+              : '';
+          if (!/\bpse\b/.test(paymentRules) ||
+            /(?:no aceptamos|no disponible|no habilitado|no ofrecemos)\s+(?:el\s+)?pse\b/.test(paymentRules)) {
+            return {
+              ok: false,
+              blocked: true,
+              next_action: 'offer_company_configured_payment_methods',
+              error:
+                'PSE no consta como medio de pago habilitado por esta empresa. No lo conviertas en transferencia manual ni generes un checkout de PSE; ofrece únicamente los medios que figuran en sus instrucciones.',
+            };
+          }
+        }
 
         // Fail closed if an explicitly confirmed multi-item purchase plan is
         // not represented in the actual persisted cart. A partial Shopify
