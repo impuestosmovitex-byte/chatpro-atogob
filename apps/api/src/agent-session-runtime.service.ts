@@ -115,6 +115,10 @@ export class AgentSessionRuntimeService {
         ? handoff.summary.trim().slice(0, 1800)
         : 'Revisa el último mensaje del cliente y continúa la atención.';
 
+    const temporaryHandoffNotice =
+      await this.conversationMemoryService.loadTemporaryHandoffNotice(
+        session.companyId,
+      );
     const nextContext: JsonObject = {
       ...session.context,
       handoff: {
@@ -122,6 +126,11 @@ export class AgentSessionRuntimeService {
         summary,
         created_at: now,
         status: 'pending',
+        ...(temporaryHandoffNotice ? {
+          temporary_customer_message: temporaryHandoffNotice.message,
+          temporary_handoff_until: temporaryHandoffNotice.endsOn,
+          temporary_handoff_timezone: temporaryHandoffNotice.timezone,
+        } : {}),
       },
     };
 

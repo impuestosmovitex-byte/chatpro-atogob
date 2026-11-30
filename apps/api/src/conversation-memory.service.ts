@@ -1,4 +1,5 @@
 import { formatConfiguredSupportHours, type SupportHoursRow } from './support-hours-message';
+import { temporaryHandoffActive } from './temporary-handoff-notice';
 import OpenAI from 'openai';
 import { qualifiesForStaleAiReview, pickStaleReviewAction, type StaleReviewDecision } from './stale-human-ai-rules';
 import { canArchiveAnsweredHumanChat } from './social-inbox-rules';
@@ -841,6 +842,7 @@ export class ConversationMemoryService {
       180,
     );
     const supportHoursLabel = await this.loadConfiguredSupportHoursLabel(session.companyId);
+    const temporaryHandoffNotice = await this.loadTemporaryHandoffNotice(session.companyId);
     await this.conversationEventsService.record({
       companyId: session.companyId,
       sessionId: session.id,
@@ -876,6 +878,11 @@ export class ConversationMemoryService {
         area_name: area?.name ?? null,
         status: 'pending',
         support_hours_label: supportHoursLabel,
+        ...(temporaryHandoffNotice ? {
+          temporary_customer_message: temporaryHandoffNotice.message,
+          temporary_handoff_until: temporaryHandoffNotice.endsOn,
+          temporary_handoff_timezone: temporaryHandoffNotice.timezone,
+        } : {}),
       },
     };
 
@@ -1133,6 +1140,42 @@ export class ConversationMemoryService {
         : null;
 
     return id && name ? { id, name, areaType } : null;
+  }
+
+  async loadTemporaryHandoffNotice(
+    companyId: string,
+  ): Promise<{ message: string; endsOn: string; timezone: string } | null> {
+    try {
+      const client = this.supabaseService.getClient();
+      const [supportResult, companyResult] = await Promise.all([
+        client.from('company_support_settings')
+          .select('outside_hours_message,timezone')
+          .eq('company_id', companyId).maybeSingle(),
+        client.from('company_settings')
+          .select('settings')
+          .eq('company_id', companyId).maybeSingle(),
+      ]);
+      if (supportResult.error || companyResult.error) return null;
+
+      const message = typeof supportResult.data?.outside_hours_message === 'string'
+        ? supportResult.data.outside_hours_message.trim().slice(0, 700)
+        : '';
+      const companySettings = companyResult.data?.settings &&
+        typeof companyResult.data.settings === 'object' &&
+        !Array.isArray(companyResult.data.settings)
+        ? companyResult.data.settings as JsonObject : {};
+      const endsOn = typeof companySettings.temporary_handoff_until === 'string'
+        ? companySettings.temporary_handoff_until : '';
+      const timezone = typeof supportResult.data?.timezone === 'string' &&
+        supportResult.data.timezone.trim()
+        ? supportResult.data.timezone.trim() : 'UTC';
+
+      return message && temporaryHandoffActive(endsOn, timezone)
+        ? { message, endsOn, timezone } : null;
+    } catch {
+      // A temporary customer-copy preference must never prevent real routing.
+      return null;
+    }
   }
 
   private async loadConfiguredSupportHoursLabel(companyId: string): Promise<string> {

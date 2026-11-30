@@ -14,6 +14,7 @@ import { ShopifyService } from './shopify.service';
 import { SupabaseService } from './supabase.service';
 import { MetaSocialMessagingService } from './meta-social-messaging.service';
 import { WhatsappMessagingService } from './whatsapp-messaging.service';
+import { temporaryHandoffActive } from './temporary-handoff-notice';
 
 type JsonObject = Record<string, unknown>;
 
@@ -5618,11 +5619,18 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
 
         // On real handoff, never let a model-supplied promise overwrite
         // the actual outside-hours / no-advisor status determined by MW1.
+        const temporaryNoticeActive = temporaryHandoffActive(
+          handoff.temporary_handoff_until,
+          handoff.temporary_handoff_timezone,
+        ) && typeof handoff.temporary_customer_message === 'string' &&
+          Boolean(handoff.temporary_customer_message.trim());
         const verifiedMessage = this.humanAttentionMessage(updatedSession);
-        const customerMessage = updatedSession.attentionStatus === 'waiting'
+        const customerMessage =
+          updatedSession.attentionStatus === 'waiting' || temporaryNoticeActive
           ? verifiedMessage
           : customCustomerMessage
-            ? `${customCustomerMessage}${typeof handoff.support_hours_label === 'string' &&
+            ? `${customCustomerMessage}${!temporaryNoticeActive &&
+                typeof handoff.support_hours_label === 'string' &&
                 handoff.support_hours_label.trim()
                   ? ` Nuestro horario de asesores es ${handoff.support_hours_label.trim()}.`
                   : ''}`
@@ -7534,7 +7542,19 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
       typeof handoff.support_hours_label === 'string'
         ? handoff.support_hours_label.trim()
         : '';
-    const schedule = hours ? ` Nuestro horario de asesores es ${hours}.` : '';
+    const temporaryNotice =
+      typeof handoff.temporary_customer_message === 'string' &&
+      temporaryHandoffActive(
+        handoff.temporary_handoff_until,
+        handoff.temporary_handoff_timezone,
+      )
+        ? handoff.temporary_customer_message.trim() : '';
+    const schedule = temporaryNotice
+      ? '' : hours ? ` Nuestro horario de asesores es ${hours}.` : '';
+
+    if (session.attentionStatus !== 'human' && temporaryNotice) {
+      return temporaryNotice;
+    }
 
     if (session.attentionStatus === 'human') {
       return (
