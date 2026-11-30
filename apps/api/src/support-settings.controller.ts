@@ -64,6 +64,19 @@ export class SupportSettingsController {
       ai_auto_archive_hours?: number | null;
     } | null;
 
+    const { data: companyConfig, error: companyConfigError } = await client
+      .from('company_settings')
+      .select('settings')
+      .eq('company_id', company.id)
+      .maybeSingle();
+    if (companyConfigError) {
+      throw new BadRequestException(companyConfigError.message);
+    }
+    const companySettings = companyConfig?.settings &&
+      typeof companyConfig.settings === 'object' &&
+      !Array.isArray(companyConfig.settings)
+        ? companyConfig.settings as Record<string, unknown> : {};
+
     const { data: hours, error: hoursError } = await client
       .from('company_support_hours')
       .select('day_of_week,is_open,start_time,end_time')
@@ -88,6 +101,9 @@ export class SupportSettingsController {
           settings?.auto_return_to_ai_hours ?? 24,
         outsideHoursMessage:
           settings?.outside_hours_message ?? '',
+        temporaryHandoffUntil:
+          typeof companySettings.temporary_handoff_until === 'string'
+            ? companySettings.temporary_handoff_until : '',
         advisorsCanTakeAi:
           settings?.advisors_can_take_ai === true,
         aiTakeAfterMinutes:
@@ -190,6 +206,19 @@ export class SupportSettingsController {
       };
     });
 
+    const changingTemporaryDate =
+      Object.prototype.hasOwnProperty.call(body, 'temporaryHandoffUntil');
+    const temporaryHandoffUntil =
+      typeof body.temporaryHandoffUntil === 'string'
+        ? body.temporaryHandoffUntil.trim() : '';
+    if (changingTemporaryDate && temporaryHandoffUntil &&
+      (!/^\d{4}-\d{2}-\d{2}$/.test(temporaryHandoffUntil) ||
+        Number.isNaN(new Date(temporaryHandoffUntil + 'T12:00:00Z').getTime()) ||
+        new Date(temporaryHandoffUntil + 'T12:00:00Z')
+          .toISOString().slice(0, 10) !== temporaryHandoffUntil)) {
+      throw new BadRequestException('La fecha temporal no es válida.');
+    }
+
     const { error: settingsError } = await client
       .from('company_support_settings')
       .upsert(
@@ -215,6 +244,34 @@ export class SupportSettingsController {
 
     if (settingsError) {
       throw new BadRequestException(settingsError.message);
+    }
+
+    if (changingTemporaryDate) {
+      const { data: currentConfig, error: configError } = await client
+        .from('company_settings').select('settings')
+        .eq('company_id', company.id).maybeSingle();
+      if (configError || !currentConfig) {
+        throw new BadRequestException(
+          configError?.message || 'No se encontró la configuración de la empresa.',
+        );
+      }
+      const currentSettings = currentConfig.settings &&
+        typeof currentConfig.settings === 'object' &&
+        !Array.isArray(currentConfig.settings)
+          ? currentConfig.settings as Record<string, unknown> : {};
+      const nextSettings = { ...currentSettings };
+      if (temporaryHandoffUntil) {
+        nextSettings.temporary_handoff_until = temporaryHandoffUntil;
+      } else {
+        delete nextSettings.temporary_handoff_until;
+      }
+      const { error: saveDateError } = await client
+        .from('company_settings')
+        .update({ settings: nextSettings })
+        .eq('company_id', company.id);
+      if (saveDateError) {
+        throw new BadRequestException(saveDateError.message);
+      }
     }
 
     const { error: hoursError } = await client
