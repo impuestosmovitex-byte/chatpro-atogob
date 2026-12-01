@@ -172,3 +172,74 @@ describe('WhatsApp quoted automated templates', () => {
         'Respuesta de IA contextual');
   });
 });
+
+describe('Configured automatic template actions', () => {
+  it('accepts order updates and stores consent with the configured message', async () => {
+    const webhook = Object.create(WhatsappWebhookController.prototype) as any;
+    const updateSession = jest.fn(async () => ({ id: 'session1' }));
+    webhook.conversationMemoryService = { updateSession };
+    const session = {
+      id: 'session1', stage: 'main', context: { order: { preserved: true } },
+    } as any;
+    const reply = await webhook.executeTemplateButtonAction({
+      profile: { id: 'tenant-one' },
+      session,
+      phone: 'test-customer',
+      action: 'accept_order_updates',
+      buttonText: 'Sí, recibir actualizaciones',
+      config: {
+        'reply:Sí, recibir actualizaciones':
+          'Perfecto. Cuando tengamos novedades de {pedido}, las enviaremos aquí.',
+      },
+      automationKey: 'order_created',
+      automationPayload: { order_number: '#46962' },
+    });
+    expect(reply).toContain('#46962');
+    expect(updateSession).toHaveBeenCalledWith('session1',
+      expect.objectContaining({
+        context: expect.objectContaining({
+          order: { preserved: true },
+          order_updates_consent: expect.objectContaining({
+            accepted: true,
+          }),
+        }),
+      }),
+    );
+  });
+
+  it('asks why the cart was abandoned without handing off or deleting a cart', async () => {
+    const webhook = Object.create(WhatsappWebhookController.prototype) as any;
+    const updateSession = jest.fn(async () => ({ id: 'session2' }));
+    webhook.conversationMemoryService = { updateSession };
+    webhook.requestCustomerServiceHuman = jest.fn();
+    const session = {
+      id: 'session2', stage: 'main', context: {
+        cart: [{ product: 'real-product', quantity: 1 }],
+      },
+    } as any;
+    const reply = await webhook.executeTemplateButtonAction({
+      profile: { id: 'tenant-two' },
+      session,
+      phone: 'test-customer',
+      action: 'cart_recovery_assistance',
+      buttonText: 'Hablar con un asesor',
+      config: {},
+      automationKey: 'abandoned_cart',
+      automationPayload: { cartId: 'cart-1', recoveryStep: 1 },
+    });
+    expect(reply).toMatch(/finalizar tu compra/);
+    expect(updateSession).toHaveBeenCalledWith('session2',
+      expect.objectContaining({
+        stage: 'sales',
+        context: expect.objectContaining({
+          cart: [{ product: 'real-product', quantity: 1 }],
+          conversation_category: 'sales',
+          cart_recovery_assistance: expect.objectContaining({
+            status: 'waiting_for_issue', cart_id: 'cart-1',
+          }),
+        }),
+      }),
+    );
+    expect(webhook.requestCustomerServiceHuman).not.toHaveBeenCalled();
+  });
+});
