@@ -119,7 +119,8 @@ describe('MW1 tenant-configured economic handoffs', () => {
     const { agent } = harness('waiting');
     const pending = await agent.requestCompanyPolicyReview(session, 'review');
     // waiting confirms that the request entered the human attention queue.
-    expect(pending).toContain('te voy a comunicar');
+    expect(pending).toMatch(/pendiente|buscando/i);
+    expect(pending).not.toContain('te voy a comunicar');
     agent.agentSessionRuntimeService.requestHumanAttention = jest.fn(async () => {
       throw new Error('handoff unavailable');
     });
