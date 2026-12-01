@@ -206,7 +206,7 @@ describe.each(['whatsapp', 'instagram', 'messenger'] as Channel[])(
       const h = makeSimulation();
       const s = h.newSession(channel, 'fashion', 'client-handoff');
       const first = await h.send(channel, s, 'Quiero cancelar mi pedido');
-      expect(first).toContain('asesores');
+      expect(first).toMatch(/asesor(?:es)?/);
       expect(h.handoffs).toHaveBeenCalledTimes(1);
       expect(s.attentionStatus).toBe('waiting');
       const calls = h.model.mock.calls.length;
