@@ -18,7 +18,7 @@ describe('Company-configurable handoff notices', () => {
       kind: 'outsideHours', templates: companyA,
       hours: 'lunes a viernes, de 10:00 a. m. a 8:00 p. m.',
     })).toBe(
-      'Estamos descansando. Atención: lunes a viernes, de 10:00 a. m. a 8:00 p. m..',
+      'Estamos descansando. Atención: lunes a viernes, de 10:00 a. m. a 8:00 p. m.',
     );
   });
 
