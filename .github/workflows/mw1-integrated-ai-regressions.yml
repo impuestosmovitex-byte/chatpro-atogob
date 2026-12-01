@@ -8,6 +8,11 @@ on:
       - 'apps/api/src/handoff-notices.spec.ts'
       - 'apps/api/src/support-settings.controller.ts'
       - 'apps/api/src/whatsapp-webhook.controller.ts'
+      - 'apps/api/src/whatsapp-automation-replies.spec.ts'
+      - 'apps/api/src/automation-button-context.ts'
+      - 'apps/api/src/whatsapp-template-execution.service.ts'
+      - 'apps/api/src/whatsapp-template.service.ts'
+      - 'app/plantillas-whatsapp/page.tsx'
       - 'apps/api/src/customer-order.service.spec.ts'
       - 'apps/api/src/chat-agent.atogob-postsale.spec.ts'
       - 'apps/api/src/chat-agent.business-scope.spec.ts'
@@ -30,5 +35,17 @@ jobs:
           cache-dependency-path: apps/api/package-lock.json
       # Unit tests do not need external ffmpeg executable download.
       - run: npm ci --ignore-scripts
-      - run: npm test -- --runInBand chat-agent.atogob-postsale.spec.ts chat-agent.business-scope.spec.ts customer-order.service.spec.ts whatsapp-order-lookup-continuity.spec.ts chat-agent.visual-sales.spec.ts whatsapp-ai-delivery.spec.ts handoff-notices.spec.ts support-hours-message.spec.ts
+      - run: npm test -- --runInBand chat-agent.atogob-postsale.spec.ts chat-agent.business-scope.spec.ts customer-order.service.spec.ts whatsapp-order-lookup-continuity.spec.ts chat-agent.visual-sales.spec.ts whatsapp-ai-delivery.spec.ts handoff-notices.spec.ts support-hours-message.spec.ts whatsapp-automation-replies.spec.ts template-inbox-receipts.spec.ts
+      - run: npm run build
+
+  template-settings-web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --ignore-scripts
       - run: npm run build
