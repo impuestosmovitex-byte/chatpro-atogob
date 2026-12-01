@@ -157,6 +157,10 @@ export const TEMPLATE_BUTTON_ACTIONS = [
     label: 'Continuar pago',
   },
   {
+    key: 'cart_recovery_assistance',
+    label: 'Preguntar por qué no pudo finalizar la compra',
+  },
+  {
     key: 'request_human_agent',
     label: 'Solicitar un asesor',
   },
