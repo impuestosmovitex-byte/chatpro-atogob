@@ -60,7 +60,17 @@ export default function Page() {
           throw new Error(data.error);
         }
 
-        setConfiguration(data.configuration);
+        setConfiguration({
+          ...data.configuration,
+          timezone: data.configuration.timezone || 'UTC',
+          advisors: data.configuration.advisors ?? [],
+          availabilityError: data.configuration.availabilityError ?? '',
+          handoffMessages: data.configuration.handoffMessages ?? {
+            assigned: '¡Claro! Ya te transfiero con {asesor}.',
+            busy: 'Estamos buscando un asesor disponible.',
+            noArea: 'Tu solicitud quedó pendiente para nuestro equipo.',
+          },
+        });
         setCompanyName(data.company?.name || 'Empresa');
       })
       .catch((error) =>
@@ -71,6 +81,23 @@ export default function Page() {
         ),
       );
   }, []);
+
+  async function refreshAvailability() {
+    try {
+      const response = await fetch('/api/support-settings', { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error || 'No se pudo actualizar la disponibilidad.');
+      }
+      setConfiguration((current) => current ? {
+        ...current,
+        advisors: data.configuration.advisors ?? [],
+        availabilityError: data.configuration.availabilityError ?? '',
+      } : current);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'No se pudo actualizar.');
+    }
+  }
 
   function updateDay(
     dayOfWeek: number,
@@ -368,6 +395,9 @@ export default function Page() {
                     Estar dentro del horario no implica que haya alguien disponible.
                   </small>
                 </div>
+                <button type="button" onClick={() => void refreshAvailability()}>
+                  Actualizar estados
+                </button>
               </div>
               {configuration.availabilityError ? (
                 <p className={styles.msg}>{configuration.availabilityError}</p>
