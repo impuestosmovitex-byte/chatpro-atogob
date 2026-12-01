@@ -1211,7 +1211,7 @@ export class ConversationMemoryService {
     const timezone =
       typeof settings?.timezone === 'string' && settings.timezone.trim()
         ? settings.timezone.trim()
-        : 'America/Bogota';
+        : 'UTC';
 
     const now = new Date();
     let parts: Intl.DateTimeFormatPart[];
