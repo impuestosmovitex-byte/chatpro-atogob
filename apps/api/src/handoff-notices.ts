@@ -46,5 +46,6 @@ export function formatHandoffNotice(input: {
     .replaceAll('{asesor}', input.advisorName?.trim() || 'uno de nuestros asesores')
     .replaceAll('{horario}', input.hours?.trim() || '')
     .replace(/\s+/g, ' ')
+    .replace(/\.\./g, '.')
     .trim();
 }
