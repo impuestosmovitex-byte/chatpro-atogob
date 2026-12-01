@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - 'apps/api/src/chat-agent.service.ts'
+      - 'apps/api/src/handoff-notices.ts'
+      - 'apps/api/src/handoff-notices.spec.ts'
+      - 'apps/api/src/support-settings.controller.ts'
       - 'apps/api/src/whatsapp-webhook.controller.ts'
       - 'apps/api/src/customer-order.service.spec.ts'
       - 'apps/api/src/chat-agent.atogob-postsale.spec.ts'
@@ -27,5 +30,5 @@ jobs:
           cache-dependency-path: apps/api/package-lock.json
       # Unit tests do not need external ffmpeg executable download.
       - run: npm ci --ignore-scripts
-      - run: npm test -- --runInBand chat-agent.atogob-postsale.spec.ts chat-agent.business-scope.spec.ts customer-order.service.spec.ts whatsapp-order-lookup-continuity.spec.ts chat-agent.visual-sales.spec.ts whatsapp-ai-delivery.spec.ts
+      - run: npm test -- --runInBand chat-agent.atogob-postsale.spec.ts chat-agent.business-scope.spec.ts customer-order.service.spec.ts whatsapp-order-lookup-continuity.spec.ts chat-agent.visual-sales.spec.ts whatsapp-ai-delivery.spec.ts handoff-notices.spec.ts support-hours-message.spec.ts
       - run: npm run build
