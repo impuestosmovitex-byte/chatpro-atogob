@@ -561,6 +561,9 @@ export default function WhatsappTemplatesPage() {
                           "accept_order_updates",
                           "payment_assistance",
                           "cart_recovery_assistance",
+                          "confirm_cod_order",
+                          "open_commercial_conversation",
+                          "stop_commercial_followup",
                         ].includes(action);
                         const replyKey = `reply:${button}`;
                         return (
