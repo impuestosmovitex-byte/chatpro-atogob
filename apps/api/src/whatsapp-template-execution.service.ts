@@ -89,6 +89,7 @@ export class WhatsappTemplateExecutionService {
       );
     }
 
+    const matches: WhatsappTemplateButtonAction[] = [];
     for (const rawRow of data ?? []) {
       const row = this.object(rawRow);
       const actions = this.object(row.button_actions);
@@ -99,23 +100,21 @@ export class WhatsappTemplateExecutionService {
         ) {
           continue;
         }
-
         const action = this.text(rawAction);
-
-        if (!action || action === 'none') {
-          return null;
-        }
-
-        return {
+        if (!action || action === 'none') continue;
+        matches.push({
           action,
           eventKey: this.text(row.event_key),
           buttonText: configuredText,
           config: this.object(row.config),
-        };
+        });
       }
     }
 
-    return null;
+    // Without a quoted template message there is no trustworthy source for
+    // identical labels reused across automations (e.g. "Hablar con asesor").
+    // Never silently pick the first row of a nondeterministic DB query.
+    return matches.length === 1 ? matches[0] : null;
   }
 
   async sendAssignedTemplate(input: {
