@@ -369,7 +369,7 @@ export class SupportSettingsController {
         typeof currentSettings.handoff_messages === 'object' &&
         !Array.isArray(currentSettings.handoff_messages)
           ? currentSettings.handoff_messages as Record<string, unknown> : {};
-      const nextSettings = {
+      const nextSettings: Record<string, unknown> = {
         ...currentSettings,
         handoff_messages: {
           ...existingMessages,
