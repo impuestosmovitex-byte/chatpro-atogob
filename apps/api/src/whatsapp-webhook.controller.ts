@@ -3619,7 +3619,10 @@ export class WhatsappWebhookController {
           },
         );
 
-        return 'Pedido confirmado ✅ Ahora confírmame el nombre de tu barrio para organizar la entrega.';
+        return configuredButtonReply(
+          input.config, input.buttonText,
+          'Pedido confirmado ✅ Ahora confírmame el nombre de tu barrio para organizar la entrega.',
+        );
 
       case 'payment_assistance':
         await this.conversationMemoryService.updateSession(
@@ -3706,7 +3709,10 @@ export class WhatsappWebhookController {
           },
         );
 
-        return 'Perfecto 😊 Cuéntame qué producto te interesa y te ayudo.';
+        return configuredButtonReply(
+          input.config, input.buttonText,
+          'Perfecto 😊 Cuéntame qué producto te interesa y te ayudo.',
+        );
 
       case 'stop_commercial_followup':
         await this.conversationMemoryService.updateSession(
@@ -3722,7 +3728,10 @@ export class WhatsappWebhookController {
           },
         );
 
-        return 'Listo. No continuaremos este seguimiento comercial por WhatsApp.';
+        return configuredButtonReply(
+          input.config, input.buttonText,
+          'Listo. No continuaremos este seguimiento comercial por WhatsApp.',
+        );
 
       default:
         return null;
