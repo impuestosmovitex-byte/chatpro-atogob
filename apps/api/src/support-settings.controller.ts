@@ -173,7 +173,7 @@ export class SupportSettingsController {
       ok: true,
       company,
       configuration: {
-        timezone: settings?.timezone ?? 'America/Bogota',
+        timezone: settings?.timezone ?? 'UTC',
         humanAttentionEnabled:
           settings?.human_attention_enabled !== false,
         autoReturnToAiHours:
