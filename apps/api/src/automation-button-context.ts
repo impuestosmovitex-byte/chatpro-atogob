@@ -17,15 +17,12 @@ export function bindingEventForAutomation(
 ): string | null {
   if (!execution) return null;
   const key = execution.automationKey.trim();
-  // Some legacy senders recorded the reusable binding key directly on the
-  // execution even when automation_key was an older alias. This is safe only
-  // for an EXACT supported binding key, not unique shopify-order: IDs.
-  if ([
-    'order_created', 'fulfillment_created', 'cod_order_created',
-    'payment_pending', 'payment_confirmed', 'order_cancelled',
-    'post_purchase_bonus', 'interest_product',
-  ].includes(execution.eventKey.trim())) {
-    return execution.eventKey.trim();
+  // Legacy pending-payment executions used a different automation key.
+  // Accept only this known alias; never let an unrelated automation select
+  // another workflow's template using a coincidental event id.
+  if (key === 'pending_payment' &&
+      execution.eventKey.trim() === 'payment_pending') {
+    return 'payment_pending';
   }
   if (key === 'abandoned_cart') {
     const suffix = /:step:([1-3])$/.exec(execution.eventKey.trim())?.[1];
