@@ -1226,7 +1226,7 @@ export class ConversationMemoryService {
       }).formatToParts(now);
     } catch {
       parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: 'America/Bogota',
+        timeZone: 'UTC',
         weekday: 'short',
         hour: '2-digit',
         minute: '2-digit',
