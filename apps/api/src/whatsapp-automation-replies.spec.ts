@@ -1,0 +1,174 @@
+import {
+  bindingEventForAutomation,
+  configuredButtonReply,
+} from './automation-button-context';
+import { WhatsappWebhookController } from './whatsapp-webhook.controller';
+
+describe('WhatsApp template replies: exact automation origin', () => {
+  it('maps unique order execution id to the business template event', () => {
+    expect(bindingEventForAutomation({
+      automationKey: 'order_created',
+      eventKey: 'shopify-order:12345',
+      payload: { order_number: 100 },
+    })).toBe('order_created');
+    expect(bindingEventForAutomation({
+      automationKey: 'payment_pending',
+      eventKey: 'shopify-order:12345:payment',
+    })).toBe('payment_pending');
+  });
+
+  it('maps abandoned cart steps only from a known execution', () => {
+    expect(bindingEventForAutomation({
+      automationKey: 'abandoned_cart',
+      eventKey: 'cart:123:step:1',
+      payload: { recoveryStep: 1 },
+    })).toBe('abandoned_cart_step_1');
+    expect(bindingEventForAutomation({
+      automationKey: 'abandoned_cart',
+      eventKey: 'cart:123:step:3',
+      payload: { recoveryStep: 3 },
+    })).toBe('abandoned_cart_step_3');
+    expect(bindingEventForAutomation({
+      automationKey: 'abandoned_cart',
+      eventKey: 'cart:123:step:99',
+    })).toBeNull();
+    expect(bindingEventForAutomation({
+      automationKey: 'unknown', eventKey: 'shopify-order:123',
+    })).toBeNull();
+  });
+
+  it('respects per-binding messages and never guesses order identifiers', () => {
+    const configured = { 'reply:Sí, recibir actualizaciones':
+      'Perfecto. Enviaremos novedades de {pedido} por aquí.' };
+    expect(configuredButtonReply(
+      configured, 'Sí, recibir actualizaciones', 'Default',
+      '#46962',
+    )).toContain('#46962');
+    expect(configuredButtonReply(
+      configured, 'Sí, recibir actualizaciones', 'Default',
+    )).toContain('tu pedido');
+    expect(configuredButtonReply(
+      {}, 'Sí, recibir actualizaciones', 'Default',
+    )).toBe('Default');
+  });
+});
+
+function makeWebhookHarness(input?: {
+  automationKey?: string;
+  eventKey?: string;
+  buttonText?: string;
+  action?: string;
+}) {
+  const companyId = 'tenant-one';
+  const controller = Object.create(WhatsappWebhookController.prototype) as any;
+  let session: any = {
+    id: 'session-1',
+    companyId,
+    attentionStatus: 'ai',
+    stage: 'main',
+    context: {},
+  };
+  const mockedAutomation = {
+    automationKey: input?.automationKey ?? 'order_created',
+    eventKey: input?.eventKey ?? 'shopify-order:123',
+    payload: { order_number: 46962, recoveryStep: 1 },
+  };
+  controller.companyIntegrationService = {
+    findActiveIntegrationByExternalId: jest.fn(async () => ({ companyId })),
+  };
+  controller.conversationMemoryService = {
+    getCompanyProfileById: jest.fn(async () => ({ id: companyId })),
+    getOrCreateSessionByCompanyId: jest.fn(async () => session),
+    saveMessage: jest.fn(async () => 'saved'),
+    touchSession: jest.fn(async () => undefined),
+    updateSession: jest.fn(async (_id: string, patch: any) => {
+      session = { ...session, ...patch };
+      return session;
+    }),
+  };
+  controller.automationRuntimeService = {
+    findByProviderMessageId: jest.fn(async () => mockedAutomation),
+  };
+  controller.whatsappTemplateExecutionService = {
+    resolveButtonAction: jest.fn(async (_companyId: string, text: string, event: string) =>
+      event === (input?.automationKey === 'abandoned_cart'
+        ? 'abandoned_cart_step_1' : 'order_created') &&
+      text === (input?.buttonText ?? 'Sí, recibir actualizaciones')
+        ? { action: input?.action ?? 'accept_order_updates',
+            buttonText: text, eventKey: event, config: {} }
+        : null,
+    ),
+  };
+  controller.whatsappMessagingService = {
+    sendText: jest.fn(async () => ({ messageId: 'out-1' })),
+  };
+  controller.executeTemplateButtonAction = jest.fn(async () => 'Respuesta contextual');
+  controller.waitForInboundQuietWindow = jest.fn(async () => true);
+  controller.isCurrentInboundMessage = jest.fn(() => true);
+  controller.attachRecoveryContext = jest.fn(async (value: unknown) => value);
+  controller.resolveReply = jest.fn(async () => 'Respuesta de IA contextual');
+  controller.shouldSuppressExternalAutomationReply = jest.fn(() => false);
+  return { controller, getSession: () => session };
+}
+
+const inbound = {
+  incomingPhoneNumberId: 'phone-id',
+  phone: 'test-customer',
+  incomingMessageId: 'inbound-id',
+  replyToProviderMessageId: 'original-template-msg-id',
+  suppressReply: false,
+  templateButton: false,
+};
+
+describe('WhatsApp quoted automated templates', () => {
+  it('handles a plain text reply to order confirmation without showing the area menu', async () => {
+    const { controller } = makeWebhookHarness();
+    await controller.processIncomingText({
+      ...inbound, text: 'Sí, recibir actualizaciones',
+    });
+    expect(controller.automationRuntimeService.findByProviderMessageId)
+      .toHaveBeenCalledWith('tenant-one', 'original-template-msg-id');
+    expect(controller.whatsappTemplateExecutionService.resolveButtonAction)
+      .toHaveBeenCalledWith('tenant-one', 'Sí, recibir actualizaciones', 'order_created');
+    expect(controller.executeTemplateButtonAction)
+      .toHaveBeenCalledWith(expect.objectContaining({
+        action: 'accept_order_updates', automationKey: 'order_created',
+      }));
+    expect(controller.resolveReply).not.toHaveBeenCalled();
+    expect(controller.whatsappMessagingService.sendText)
+      .toHaveBeenCalledWith('tenant-one', 'test-customer', 'Respuesta contextual');
+  });
+
+  it('routes a quoted cart button only to its own template action', async () => {
+    const { controller } = makeWebhookHarness({
+      automationKey: 'abandoned_cart', eventKey: 'cart:123:step:1',
+      buttonText: 'Hablar con un asesor',
+      action: 'cart_recovery_assistance',
+    });
+    await controller.processIncomingText({
+      ...inbound, text: 'Hablar con un asesor', templateButton: true,
+    });
+    expect(controller.whatsappTemplateExecutionService.resolveButtonAction)
+      .toHaveBeenCalledWith('tenant-one', 'Hablar con un asesor',
+        'abandoned_cart_step_1');
+    expect(controller.executeTemplateButtonAction)
+      .toHaveBeenCalledWith(expect.objectContaining({
+        action: 'cart_recovery_assistance', automationKey: 'abandoned_cart',
+      }));
+    expect(controller.resolveReply).not.toHaveBeenCalled();
+  });
+
+  it('preserves the source context when a client freely replies to the template', async () => {
+    const { controller, getSession } = makeWebhookHarness();
+    await controller.processIncomingText({
+      ...inbound, text: '¿Qué pasó con mi pedido?',
+    });
+    expect(getSession().stage).toBe('active');
+    expect(getSession().context.last_template_interaction.automation_key)
+      .toBe('order_created');
+    expect(controller.resolveReply).toHaveBeenCalled();
+    expect(controller.whatsappMessagingService.sendText)
+      .toHaveBeenCalledWith('tenant-one', 'test-customer',
+        'Respuesta de IA contextual');
+  });
+});
