@@ -3584,6 +3584,10 @@ export class WhatsappWebhookController {
               order_updates_consent: {
                 accepted: true,
                 source: 'whatsapp_template_button',
+                automation_key: input.automationKey,
+                order_number: typeof input.automationPayload.order_number === 'string' ||
+                  typeof input.automationPayload.order_number === 'number'
+                    ? String(input.automationPayload.order_number) : '',
                 updated_at: now,
               },
             },
@@ -3884,6 +3888,40 @@ export class WhatsappWebhookController {
     );
     if (returnHandoff !== null) {
       return returnHandoff;
+    }
+
+    const cartHelp = session.context.cart_recovery_assistance &&
+      typeof session.context.cart_recovery_assistance === 'object' &&
+      !Array.isArray(session.context.cart_recovery_assistance)
+        ? session.context.cart_recovery_assistance as Record<string, unknown>
+        : null;
+    // An explicit request after the exploratory cart-help question is a
+    // genuine human request. A normal explanation of a checkout obstacle
+    // should continue with the IA and existing business tools.
+    if (cartHelp?.status === 'waiting_for_issue') {
+      const clean = text.normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      const wantsHuman =
+        /\b(?:quiero|necesito|comuniqueme|pasame|transfiereme|hablar con)\b.{0,55}\b(?:asesor|asesora|humano|persona real|agente)\b/.test(clean);
+      const refusesHuman =
+        /\b(?:no quiero|no necesito|sin)\b.{0,25}\b(?:asesor|asesora|humano|persona real)\b/.test(clean);
+      if (wantsHuman && !refusesHuman) {
+        return this.requestCustomerServiceHuman(
+          session,
+          'El cliente pidió expresamente un asesor tras explicar su dificultad para finalizar un carrito.',
+          'Revisar el carrito y continuar el proceso de compra desde el último mensaje; no reiniciar la venta.',
+        );
+      }
+      await this.conversationMemoryService.updateSession(session.id, {
+        context: {
+          ...session.context,
+          cart_recovery_assistance: {
+            ...cartHelp,
+            status: 'issue_received',
+            updated_at: new Date().toISOString(),
+          },
+        },
+      });
     }
 
     const cleanText = text.toLowerCase().trim();
