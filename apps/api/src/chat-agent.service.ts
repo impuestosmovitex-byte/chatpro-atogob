@@ -806,10 +806,12 @@ export class ChatAgentService {
           typeof result === 'object' &&
           typeof (result as { customer_message?: unknown }).customer_message === 'string'
         ) {
-          return this.sanitizeCompanyHandoffMessage(
-            profile,
-            (result as { customer_message: string }).customer_message,
-          );
+          const actual = await this.agentSessionRuntimeService
+            .getSessionById(activeSession.id);
+          return actual.attentionStatus === 'human' ||
+            actual.attentionStatus === 'waiting'
+              ? this.humanAttentionMessage(actual)
+              : 'No se pudo confirmar la transferencia a un asesor.';
         }
 
         toolOutputs.push({
@@ -2939,25 +2941,6 @@ export class ChatAgentService {
     return this.isClearlyExplicitEconomicRequest(message);
   }
 
-  private sanitizeCompanyHandoffMessage(
-    profile: CompanyProfile,
-    message: string,
-  ): string {
-    // The real handoff has already occurred: suppress any generated
-    // discussion of return conditions without trying to transfer twice.
-    if (
-      this.companyRequiresReturnInquiryHandoff(profile) &&
-      this.containsReturnInquiry(message)
-    ) {
-      return 'Para revisar si tu solicitud es viable, uno de nuestros asesores te atenderá.';
-    }
-    if (!this.companyRequiresEconomicHandoff(profile)
-      || !this.containsEconomicRequestLanguage(message)) {
-      return message;
-    }
-    return 'Para revisar si tu solicitud es viable, uno de nuestros asesores te atenderá.';
-  }
-
   private async requestCompanyPolicyReview(
     session: ConversationSession,
     reason: string,
@@ -2971,7 +2954,7 @@ export class ChatAgentService {
         },
       );
       return updated.attentionStatus === 'human' || updated.attentionStatus === 'waiting'
-        ? 'Para revisar si tu solicitud es viable, te voy a comunicar con uno de nuestros asesores.'
+        ? this.humanAttentionMessage(updated)
         : 'Tu solicitud requiere revisión humana, pero todavía no se ha confirmado la transferencia.';
     } catch (error) {
       console.error('[ChatPro][policy] No se pudo realizar la transferencia:', error);
