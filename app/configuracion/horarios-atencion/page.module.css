@@ -25,3 +25,12 @@
   .head label{display:block;margin-top:12px}
   .day span{display:block;margin-top:9px}
 }
+
+.workspace input[type=text]{font:inherit;border:1px solid #d7d7d2;border-radius:8px;padding:9px;max-width:360px;width:100%}
+.note{font-size:13px;color:#697386;line-height:1.55;margin:0 0 14px}
+.advisorList{display:grid;gap:6px;margin:12px 0}
+.advisor{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #e7e6e1;border-radius:9px;padding:10px 12px;font-size:14px}
+.advisor strong{font-weight:600;color:#263b5a;text-align:right;font-size:12px}
+.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.links a{display:inline-flex;border:1px solid #d7d7d2;border-radius:8px;padding:9px 12px;text-decoration:none;color:#192d4b;background:#fafafa;font-size:13px;font-weight:700}
+@media(max-width:750px){.advisor{display:grid}.advisor strong{text-align:left}}

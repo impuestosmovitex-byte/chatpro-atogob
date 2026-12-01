@@ -16,13 +16,29 @@ type Day = {
   endTime: string;
 };
 
+type Advisor = {
+  userId: string;
+  fullName: string;
+  status: 'available' | 'busy' | 'away' | 'offline';
+  hasAssignedArea: boolean;
+};
+
 type Configuration = {
+  timezone: string;
   humanAttentionEnabled: boolean;
   autoReturnToAiHours: number;
   outsideHoursMessage: string;
-  temporaryHandoffUntil: string;
+  handoffMessages: {
+    assigned: string;
+    busy: string;
+    noArea: string;
+  };
+  advisors: Advisor[];
+  availabilityError: string;
   advisorsCanTakeAi: boolean;
   aiTakeAfterMinutes: number;
+  aiAutoArchiveEnabled: boolean;
+  aiAutoArchiveHours: number;
   hours: Day[];
 };
 
@@ -44,7 +60,17 @@ export default function Page() {
           throw new Error(data.error);
         }
 
-        setConfiguration(data.configuration);
+        setConfiguration({
+          ...data.configuration,
+          timezone: data.configuration.timezone || 'UTC',
+          advisors: data.configuration.advisors ?? [],
+          availabilityError: data.configuration.availabilityError ?? '',
+          handoffMessages: data.configuration.handoffMessages ?? {
+            assigned: '¡Claro! Ya te transfiero con {asesor}.',
+            busy: 'Estamos buscando un asesor disponible.',
+            noArea: 'Tu solicitud quedó pendiente para nuestro equipo.',
+          },
+        });
         setCompanyName(data.company?.name || 'Empresa');
       })
       .catch((error) =>
@@ -55,6 +81,23 @@ export default function Page() {
         ),
       );
   }, []);
+
+  async function refreshAvailability() {
+    try {
+      const response = await fetch('/api/support-settings', { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error || 'No se pudo actualizar la disponibilidad.');
+      }
+      setConfiguration((current) => current ? {
+        ...current,
+        advisors: data.configuration.advisors ?? [],
+        availabilityError: data.configuration.availabilityError ?? '',
+      } : current);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'No se pudo actualizar.');
+    }
+  }
 
   function updateDay(
     dayOfWeek: number,
@@ -202,43 +245,10 @@ export default function Page() {
                 horas sin actividad del asesor
               </label>
 
-              <label>
-                Mensaje para cuando se requiere asesor
-                fuera de horario
-                <textarea
-                  rows={4}
-                  value={
-                    configuration.outsideHoursMessage
-                  }
-                  onChange={(event) =>
-                    setConfiguration({
-                      ...configuration,
-                      outsideHoursMessage:
-                        event.target.value,
-                    })
-                  }
-                  placeholder="Nuestro equipo te atenderá dentro del horario de atención."
-                />
-              </label>
-              <label>
-                Aplicar este mensaje también a los chats pendientes sin mencionar
-                el horario, hasta la fecha indicada (opcional)
-                <input
-                  type="date"
-                  value={configuration.temporaryHandoffUntil || ''}
-                  onChange={(event) =>
-                    setConfiguration({
-                      ...configuration,
-                      temporaryHandoffUntil: event.target.value,
-                    })
-                  }
-                />
-                <small>
-                  Temporal y exclusivo de esta empresa. No cambia el horario real,
-                  la disponibilidad de asesores ni las reglas de transferencia.
-                  Una vez vencida la fecha, MW1 vuelve a usar el mensaje habitual.
-                </small>
-              </label>
+              <small>
+                El horario real determina si se puede transferir; los mensajes
+                que ve el cliente se personalizan más abajo.
+              </small>
             </article>
 
             <article>
@@ -304,7 +314,27 @@ export default function Page() {
             </article>
 
             <article>
-              <h2>Horario general</h2>
+              <h2>Horarios de asesores</h2>
+              <p className={styles.note}>
+                Selecciona los días y horas reales de atención. Los días
+                desmarcados están cerrados. Fuera de estas franjas, los chats
+                se conservarán pendientes y se mostrará el mensaje de ausencia.
+              </p>
+              <label>
+                Zona horaria de la empresa (IANA)
+                <input
+                  type="text"
+                  value={configuration.timezone}
+                  onChange={(event) =>
+                    setConfiguration({
+                      ...configuration,
+                      timezone: event.target.value,
+                    })
+                  }
+                  placeholder="America/Bogota"
+                />
+                <small>Ejemplos: America/Bogota, America/Mexico_City o Europe/Madrid.</small>
+              </label>
 
               {configuration.hours.map((day) => (
                 <div
@@ -353,6 +383,143 @@ export default function Page() {
                   )}
                 </div>
               ))}
+            </article>
+
+            <article>
+              <div className={styles.head}>
+                <div>
+                  <h2>Disponibilidad actual de asesores</h2>
+                  <small>
+                    La disponibilidad depende del estado conectado del asesor,
+                    de su actividad reciente y de las áreas que tenga asignadas.
+                    Estar dentro del horario no implica que haya alguien disponible.
+                  </small>
+                </div>
+                <button type="button" onClick={() => void refreshAvailability()}>
+                  Actualizar estados
+                </button>
+              </div>
+              {configuration.availabilityError ? (
+                <p className={styles.msg}>{configuration.availabilityError}</p>
+              ) : configuration.advisors.length ? (
+                <div className={styles.advisorList}>
+                  {configuration.advisors.map((advisor) => (
+                    <div className={styles.advisor} key={advisor.userId}>
+                      <span>{advisor.fullName}</span>
+                      <strong>
+                        {advisor.status === 'available' ? 'Disponible'
+                          : advisor.status === 'busy' ? 'Ocupado'
+                          : advisor.status === 'away' ? 'Ausente'
+                          : 'Desconectado'}
+                        {!advisor.hasAssignedArea ? ' · Sin área asignada' : ''}
+                      </strong>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className={styles.note}>No hay asesores activos configurados.</p>
+              )}
+              <p className={styles.note}>
+                Cada asesor cambia su estado en la bandeja. Para asignar
+                usuarios y áreas de atención, utiliza la administración del equipo.
+              </p>
+              <div className={styles.links}>
+                <a href="/usuarios">Administrar asesores</a>
+                <a href="/configuracion/areas-atencion">Administrar áreas</a>
+                <a href="/">Abrir bandeja</a>
+              </div>
+            </article>
+
+            <article>
+              <h2>Mensajes al transferir a un asesor</h2>
+              <p className={styles.note}>
+                Personaliza lo que recibirá el cliente en cada situación. Estos
+                mensajes se guardan solo para {companyName}. Puedes usar
+                {' {horario} '} para insertar automáticamente los horarios
+                configurados y {' {asesor} '} para el nombre del asesor asignado.
+                Si no incluyes la variable, MW1 no añadirá esos datos.
+              </p>
+
+              <label>
+                Fuera del horario de atención
+                <textarea
+                  rows={3}
+                  maxLength={700}
+                  value={configuration.outsideHoursMessage}
+                  onChange={(event) =>
+                    setConfiguration({
+                      ...configuration,
+                      outsideHoursMessage: event.target.value,
+                    })
+                  }
+                />
+                <small>
+                  Se utiliza cuando los asesores están fuera de las franjas
+                  horarias configuradas.
+                </small>
+              </label>
+
+              <label>
+                En horario, pero sin asesores disponibles
+                <textarea
+                  rows={3}
+                  maxLength={700}
+                  value={configuration.handoffMessages.busy}
+                  onChange={(event) =>
+                    setConfiguration({
+                      ...configuration,
+                      handoffMessages: {
+                        ...configuration.handoffMessages,
+                        busy: event.target.value,
+                      },
+                    })
+                  }
+                />
+                <small>
+                  La solicitud queda pendiente sin prometer una transferencia
+                  que todavía no se realizó.
+                </small>
+              </label>
+
+              <label>
+                Transferencia realizada correctamente
+                <textarea
+                  rows={3}
+                  maxLength={700}
+                  value={configuration.handoffMessages.assigned}
+                  onChange={(event) =>
+                    setConfiguration({
+                      ...configuration,
+                      handoffMessages: {
+                        ...configuration.handoffMessages,
+                        assigned: event.target.value,
+                      },
+                    })
+                  }
+                />
+                <small>
+                  Solo se utiliza cuando la plataforma confirmó la asignación
+                  real a un asesor.
+                </small>
+              </label>
+
+              <label>
+                Cuando no hay un área de atención configurada
+                <textarea
+                  rows={3}
+                  maxLength={700}
+                  value={configuration.handoffMessages.noArea}
+                  onChange={(event) =>
+                    setConfiguration({
+                      ...configuration,
+                      handoffMessages: {
+                        ...configuration.handoffMessages,
+                        noArea: event.target.value,
+                      },
+                    })
+                  }
+                />
+              </label>
             </article>
 
             {message ? (

@@ -233,6 +233,7 @@
 }
 
 .field select,
+.field textarea,
 .mappingRow select {
   width: 100%;
   border: 1px solid #d8dee7;
@@ -366,4 +367,15 @@
     width: 100%;
     justify-content: flex-start;
   }
+}
+
+.field textarea {
+  resize: vertical;
+  min-height: 88px;
+  line-height: 1.45;
+}
+.field small {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #758095;
 }

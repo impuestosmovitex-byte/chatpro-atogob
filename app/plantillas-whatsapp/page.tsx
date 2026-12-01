@@ -555,32 +555,67 @@ export default function WhatsappTemplatesPage() {
                   {buttons.length ? (
                     <div className={styles.mappingSection}>
                       <h4>Acciones de botones</h4>
-                      {buttons.map((button) => (
-                        <label className={styles.mappingRow} key={button}>
-                          <strong>{button}</strong>
-                          <select
-                            value={
-                              binding?.buttonActions?.[button] ?? "none"
-                            }
-                            onChange={(event) =>
-                              updateBinding(definition.key, {
-                                buttonActions: {
-                                  ...binding.buttonActions,
-                                  [button]: event.target.value,
-                                },
-                              })
-                            }
-                          >
-                            {(data?.buttonActionDefinitions ?? []).map(
-                              (action) => (
-                                <option value={action.key} key={action.key}>
-                                  {action.label}
-                                </option>
-                              ),
-                            )}
-                          </select>
-                        </label>
-                      ))}
+                      {buttons.map((button) => {
+                        const action = binding?.buttonActions?.[button] ?? "none";
+                        const supportsCustomReply = [
+                          "accept_order_updates",
+                          "payment_assistance",
+                          "cart_recovery_assistance",
+                          "confirm_cod_order",
+                          "open_commercial_conversation",
+                          "stop_commercial_followup",
+                        ].includes(action);
+                        const replyKey = `reply:${button}`;
+                        return (
+                          <div key={button}>
+                            <label className={styles.mappingRow}>
+                              <strong>{button}</strong>
+                              <select
+                                value={action}
+                                onChange={(event) =>
+                                  updateBinding(definition.key, {
+                                    buttonActions: {
+                                      ...binding.buttonActions,
+                                      [button]: event.target.value,
+                                    },
+                                  })
+                                }
+                              >
+                                {(data?.buttonActionDefinitions ?? []).map(
+                                  (option) => (
+                                    <option value={option.key} key={option.key}>
+                                      {option.label}
+                                    </option>
+                                  ),
+                                )}
+                              </select>
+                            </label>
+                            {supportsCustomReply ? (
+                              <label className={styles.field}>
+                                <span>Mensaje automático al responder «{button}»</span>
+                                <textarea
+                                  rows={3}
+                                  maxLength={500}
+                                  value={binding?.config?.[replyKey] ?? ""}
+                                  placeholder="Deja vacío para utilizar el mensaje predeterminado."
+                                  onChange={(event) =>
+                                    updateBinding(definition.key, {
+                                      config: {
+                                        ...binding.config,
+                                        [replyKey]: event.target.value,
+                                      },
+                                    })
+                                  }
+                                />
+                                <small>
+                                  Mensaje exclusivo de esta plantilla y esta empresa.
+                                  Puedes usar {"{pedido}"} si el pedido está identificado.
+                                </small>
+                              </label>
+                            ) : null}
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : null}
 

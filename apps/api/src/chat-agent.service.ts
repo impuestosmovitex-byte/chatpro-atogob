@@ -14,7 +14,7 @@ import { ShopifyService } from './shopify.service';
 import { SupabaseService } from './supabase.service';
 import { MetaSocialMessagingService } from './meta-social-messaging.service';
 import { WhatsappMessagingService } from './whatsapp-messaging.service';
-import { temporaryHandoffActive } from './temporary-handoff-notice';
+import { formatHandoffNotice } from './handoff-notices';
 
 type JsonObject = Record<string, unknown>;
 
@@ -806,10 +806,12 @@ export class ChatAgentService {
           typeof result === 'object' &&
           typeof (result as { customer_message?: unknown }).customer_message === 'string'
         ) {
-          return this.sanitizeCompanyHandoffMessage(
-            profile,
-            (result as { customer_message: string }).customer_message,
-          );
+          const actual = await this.agentSessionRuntimeService
+            .getSessionById(activeSession.id);
+          return actual.attentionStatus === 'human' ||
+            actual.attentionStatus === 'waiting'
+              ? this.humanAttentionMessage(actual)
+              : 'No se pudo confirmar la transferencia a un asesor.';
         }
 
         toolOutputs.push({
@@ -2939,25 +2941,6 @@ export class ChatAgentService {
     return this.isClearlyExplicitEconomicRequest(message);
   }
 
-  private sanitizeCompanyHandoffMessage(
-    profile: CompanyProfile,
-    message: string,
-  ): string {
-    // The real handoff has already occurred: suppress any generated
-    // discussion of return conditions without trying to transfer twice.
-    if (
-      this.companyRequiresReturnInquiryHandoff(profile) &&
-      this.containsReturnInquiry(message)
-    ) {
-      return 'Para revisar si tu solicitud es viable, uno de nuestros asesores te atenderá.';
-    }
-    if (!this.companyRequiresEconomicHandoff(profile)
-      || !this.containsEconomicRequestLanguage(message)) {
-      return message;
-    }
-    return 'Para revisar si tu solicitud es viable, uno de nuestros asesores te atenderá.';
-  }
-
   private async requestCompanyPolicyReview(
     session: ConversationSession,
     reason: string,
@@ -2971,7 +2954,7 @@ export class ChatAgentService {
         },
       );
       return updated.attentionStatus === 'human' || updated.attentionStatus === 'waiting'
-        ? 'Para revisar si tu solicitud es viable, te voy a comunicar con uno de nuestros asesores.'
+        ? this.humanAttentionMessage(updated)
         : 'Tu solicitud requiere revisión humana, pero todavía no se ha confirmado la transferencia.';
     } catch (error) {
       console.error('[ChatPro][policy] No se pudo realizar la transferencia:', error);
@@ -3393,6 +3376,9 @@ export class ChatAgentService {
       '- Antes de enviar cada respuesta comprueba que no hayas añadido espontáneamente una alternativa prohibida por la política de esa empresa. Ante la duda, céntrate en el cambio solicitado o solicita revisión humana sin prometer resultados.',
       '- ORDEN DE RESOLUCIÓN OBLIGATORIO: primero usa la configuración vigente y la base de conocimiento de la empresa; después usa las herramientas reales disponibles; si falta un único dato, pide solamente ese dato; transfiere a una persona únicamente cuando después de esos pasos el caso realmente no pueda resolverse o una instrucción específica exija intervención humana.',
       '- RESOLVER ANTES DE TRANSFERIR: nunca uses request_human_attention como sustituto de consultar una configuración, una política, el carrito, el contexto comercial, un pedido o una herramienta disponible.',
+      '- RESPUESTA A PLANTILLA AUTOMÁTICA: si session.context.last_template_interaction indica que el cliente respondió a una confirmación de pedido, seguimiento, pago pendiente o carrito abandonado, interpreta su mensaje según el evento original. No abras el menú inicial ni preguntes nuevamente si quiere Ventas o Servicio cuando ya se conoce su intención.',
+      '- ASISTENCIA POR CARRITO ABANDONADO: si session.context.cart_recovery_assistance.status es waiting_for_issue, el cliente aceptó recibir ayuda por un carrito que no finalizó. Resuelve la dificultad que ahora explique usando carrito, catálogo, medios de pago, checkout y políticas configuradas. No transfieras simplemente porque presionó “Hablar con un asesor”: transfiere solo si el cliente lo pide expresamente o el problema real exige intervención humana.',
+      '- INFORMACIÓN DE PEDIDOS: confirmar que recibirá futuras novedades por WhatsApp no equivale a un pedido nuevo, ni autoriza venta o transferencia. Responde únicamente a esa aceptación y deja al cliente continuar cuando lo necesite.',
       '- Una ciudad, un medio de pago, una talla, una referencia, una sede, una dirección, un horario o una respuesta corta del cliente no son por sí mismos motivos para transferir. Interpreta el dato dentro del contexto y continúa la atención.',
       '- Las preguntas generales sobre sedes, dirección, horarios, medios de pago, envíos, transportadoras, productos o políticas deben responderse directamente cuando la información exista en la configuración, base de conocimiento o herramientas, aunque la conversación esté actualmente clasificada como Ventas o Servicio.',
       '- TIEMPO DE ENTREGA NO ES COSTO DE ENVÍO: preguntas como “¿cuánto tarda?”, “¿cuándo llega?”, “¿cuánto demora el envío?” o equivalentes piden tiempo/plazo, no tarifa. Respóndelas directamente usando las instrucciones, políticas o base de conocimiento vigente de la empresa. No exijas carrito, producto, ciudad, medio de pago ni uses remember_sale_context/get_cart únicamente para responder un tiempo general, salvo que la configuración de la empresa indique expresamente que ese plazo depende de alguno de esos datos y realmente haga falta para responder.',
@@ -5601,40 +5587,12 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
             },
           );
 
-        const context =
-          updatedSession.context &&
-          typeof updatedSession.context === 'object'
-            ? updatedSession.context as Record<string, unknown>
-            : {};
-        const handoff =
-          context.handoff &&
-          typeof context.handoff === 'object' &&
-          !Array.isArray(context.handoff)
-            ? context.handoff as Record<string, unknown>
-            : {};
-        const customCustomerMessage =
-          typeof args.customer_message === 'string'
-            ? args.customer_message.trim().slice(0, 700)
-            : '';
-
         // On real handoff, never let a model-supplied promise overwrite
         // the actual outside-hours / no-advisor status determined by MW1.
-        const temporaryNoticeActive = temporaryHandoffActive(
-          handoff.temporary_handoff_until,
-          handoff.temporary_handoff_timezone,
-        ) && typeof handoff.temporary_customer_message === 'string' &&
-          Boolean(handoff.temporary_customer_message.trim());
-        const verifiedMessage = this.humanAttentionMessage(updatedSession);
-        const customerMessage =
-          updatedSession.attentionStatus === 'waiting' || temporaryNoticeActive
-          ? verifiedMessage
-          : customCustomerMessage
-            ? `${customCustomerMessage}${!temporaryNoticeActive &&
-                typeof handoff.support_hours_label === 'string' &&
-                handoff.support_hours_label.trim()
-                  ? ` Nuestro horario de asesores es ${handoff.support_hours_label.trim()}.`
-                  : ''}`
-            : verifiedMessage;
+        // The backend's actual routing result selects the tenant's message.
+        // Do not let model-written text claim an advisor was assigned,
+        // invent opening times, or override admin-configured copy.
+        const customerMessage = this.humanAttentionMessage(updatedSession);
 
         return {
           ok: true,
@@ -7524,59 +7482,28 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
   private humanAttentionMessage(
     session: ConversationSession,
   ): string {
-    const context =
-      session.context &&
-      typeof session.context === 'object' &&
-      !Array.isArray(session.context)
-        ? session.context as JsonObject
-        : {};
     const handoff =
-      context.handoff &&
-      typeof context.handoff === 'object' &&
-      !Array.isArray(context.handoff)
-        ? context.handoff as JsonObject
-        : {};
+      session.context?.handoff &&
+      typeof session.context.handoff === 'object' &&
+      !Array.isArray(session.context.handoff)
+        ? session.context.handoff as JsonObject : {};
     const status =
-      typeof handoff.status === 'string' ? handoff.status.trim() : '';
-    const hours =
-      typeof handoff.support_hours_label === 'string'
-        ? handoff.support_hours_label.trim()
-        : '';
-    const temporaryNotice =
-      typeof handoff.temporary_customer_message === 'string' &&
-      temporaryHandoffActive(
-        handoff.temporary_handoff_until,
-        handoff.temporary_handoff_timezone,
-      )
-        ? handoff.temporary_customer_message.trim() : '';
-    const schedule = temporaryNotice
-      ? '' : hours ? ` Nuestro horario de asesores es ${hours}.` : '';
+      typeof handoff.status === 'string' ? handoff.status : '';
+    const kind = session.attentionStatus === 'human'
+      ? 'assigned'
+      : status === 'waiting_outside_hours'
+        ? 'outsideHours'
+        : status === 'waiting_no_area'
+          ? 'noArea'
+          : 'busy';
 
-    if (session.attentionStatus !== 'human' && temporaryNotice) {
-      return temporaryNotice;
-    }
-
-    if (session.attentionStatus === 'human') {
-      return (
-        session.assignedToName
-          ? `Te voy a comunicar con ${session.assignedToName}, uno de nuestros asesores.`
-          : 'Te voy a comunicar con uno de nuestros asesores.'
-      ) + schedule;
-    }
-
-    if (status === 'waiting_outside_hours') {
-      return 'En este momento nuestros asesores están fuera del horario de atención. Tu solicitud quedó pendiente para que el equipo continúe cuando retome su jornada.' + schedule;
-    }
-
-    if (status === 'waiting_no_advisor') {
-      return 'En este momento no hay asesores disponibles para atenderte. Tu solicitud quedó pendiente para que el equipo la revise cuando haya disponibilidad.' + schedule;
-    }
-
-    if (status === 'waiting_no_area') {
-      return 'Tu solicitud quedó pendiente para que el equipo responsable la revise y continúe la atención.' + schedule;
-    }
-
-    return 'Tu solicitud quedó pendiente para que un asesor la revise y continúe contigo.' + schedule;
+    return formatHandoffNotice({
+      kind,
+      templates: handoff.messages,
+      advisorName: session.assignedToName,
+      hours: typeof handoff.support_hours_label === 'string'
+        ? handoff.support_hours_label : '',
+    });
   }
 
   private cleanReply(reply: string): string {

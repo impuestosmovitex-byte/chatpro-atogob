@@ -119,7 +119,8 @@ describe('MW1 tenant-configured economic handoffs', () => {
     const { agent } = harness('waiting');
     const pending = await agent.requestCompanyPolicyReview(session, 'review');
     // waiting confirms that the request entered the human attention queue.
-    expect(pending).toContain('te voy a comunicar');
+    expect(pending).toMatch(/pendiente|buscando/i);
+    expect(pending).not.toContain('te voy a comunicar');
     agent.agentSessionRuntimeService.requestHumanAttention = jest.fn(async () => {
       throw new Error('handoff unavailable');
     });
@@ -152,14 +153,31 @@ describe('MW1 tenant-configured economic handoffs', () => {
     expect(requestHumanAttention).not.toHaveBeenCalled();
   });
 
-  it('sanitizes transferred economic messages when the company requires that', () => {
+  it('uses the configured company message for transferred policy cases', () => {
     const { agent } = harness();
-    expect(agent.sanitizeCompanyHandoffMessage(
-      companyWithEconomicHandoff, 'Revisaremos tu reembolso con un asesor',
-    )).toBe('Para revisar si tu solicitud es viable, uno de nuestros asesores te atenderá.');
-    expect(agent.sanitizeCompanyHandoffMessage(
-      companyWithoutEconomicHandoff, 'Un asesor revisará el reembolso',
-    )).toBe('Un asesor revisará el reembolso');
+    const first = {
+      attentionStatus: 'waiting',
+      context: { handoff: {
+        status: 'waiting_no_advisor',
+        messages: {
+          busy: 'Nuestro equipo está buscando atención disponible.',
+        },
+      } },
+    };
+    const other = {
+      attentionStatus: 'waiting',
+      context: { handoff: {
+        status: 'waiting_no_advisor',
+        messages: {
+          busy: 'Tu solicitud continúa pendiente de atención.',
+        },
+      } },
+    };
+    expect(agent.humanAttentionReply(first))
+      .toBe('Nuestro equipo está buscando atención disponible.');
+    expect(agent.humanAttentionReply(other))
+      .toBe('Tu solicitud continúa pendiente de atención.');
+    expect(agent.humanAttentionReply(first)).not.toMatch(/reembolso|devoluci[oó]n/i);
   });
 
   it('preserves the sale when the customer asks general shipping or change questions', () => {
@@ -209,7 +227,7 @@ describe('MW1 company-configured silence on return inquiries', () => {
       throw new Error('Must not generate a policy answer');
     });
     const reply = await agent.reply(returnOnlyProfile, session, message);
-    expect(reply).toContain('asesores');
+    expect(reply).toMatch(/asesor(?:es)?/);
     expect(reply).not.toMatch(/devoluci[oó]n|reembolso|30 d[ií]as|7 d[ií]as|pol[ií]tica/i);
     expect(requestHumanAttention).toHaveBeenCalledTimes(1);
     expect(agent.resolveMessageRouting).not.toHaveBeenCalled();
@@ -244,7 +262,7 @@ describe('MW1 company-configured silence on return inquiries', () => {
       returnOnlyProfile, session,
       'Sí. Tenemos devoluciones durante 30 días con estas condiciones...',
     );
-    expect(reply).toContain('asesores');
+    expect(reply).toMatch(/asesor(?:es)?/);
     expect(reply).not.toMatch(/devoluci[oó]n|30 d[ií]as|condiciones/i);
     expect(requestHumanAttention).toHaveBeenCalledTimes(1);
   });

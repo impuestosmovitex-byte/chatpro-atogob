@@ -115,22 +115,33 @@ export class AgentSessionRuntimeService {
         ? handoff.summary.trim().slice(0, 1800)
         : 'Revisa el último mensaje del cliente y continúa la atención.';
 
-    const temporaryHandoffNotice =
-      await this.conversationMemoryService.loadTemporaryHandoffNotice(
+    const [handoffNotices, supportHours] = await Promise.all([
+      this.conversationMemoryService.loadCompanyHandoffNotices(session.companyId),
+      this.conversationMemoryService.loadConfiguredSupportHoursLabel(
         session.companyId,
-      );
+      ),
+    ]);
+    // Social conversations are queued for a human. No actual advisor has
+    // been assigned here, even if they are currently within opening hours.
+    let withinHours = false;
+    try {
+      withinHours = await this.conversationMemoryService
+        .isHumanAttentionOpen(session.companyId);
+    } catch {
+      // Unknown availability must not be presented as an assignment.
+      withinHours = true;
+    }
+    const pendingStatus = withinHours
+      ? 'waiting_no_advisor' : 'waiting_outside_hours';
     const nextContext: JsonObject = {
       ...session.context,
       handoff: {
         reason,
         summary,
         created_at: now,
-        status: 'pending',
-        ...(temporaryHandoffNotice ? {
-          temporary_customer_message: temporaryHandoffNotice.message,
-          temporary_handoff_until: temporaryHandoffNotice.endsOn,
-          temporary_handoff_timezone: temporaryHandoffNotice.timezone,
-        } : {}),
+        status: pendingStatus,
+        support_hours_label: supportHours,
+        messages: handoffNotices,
       },
     };
 

@@ -9,6 +9,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { SupabaseService } from './supabase.service';
+import { DEFAULT_HANDOFF_NOTICES, readHandoffNotices } from './handoff-notices';
 
 const DAYS = [
   { dayOfWeek: 1, label: 'Lunes' },
@@ -76,6 +77,84 @@ export class SupportSettingsController {
       typeof companyConfig.settings === 'object' &&
       !Array.isArray(companyConfig.settings)
         ? companyConfig.settings as Record<string, unknown> : {};
+    const currentHandoffMessages = readHandoffNotices(
+      companySettings.handoff_messages,
+    );
+
+    // Live presence is scoped to active members of this company. A saved
+    // "available" status without a recent heartbeat is actually offline.
+    const { data: members, error: membersError } = await client
+      .from('company_memberships')
+      .select('user_id')
+      .eq('company_id', company.id)
+      .eq('active', true);
+    let advisors: Array<{
+      userId: string; fullName: string;
+      status: 'available' | 'busy' | 'away' | 'offline';
+      hasAssignedArea: boolean;
+    }> = [];
+    let availabilityError = '';
+    if (membersError) {
+      availabilityError = 'No se pudo consultar el equipo activo.';
+    } else {
+      const memberIds = [...new Set((members ?? [])
+        .map((item) => String(item.user_id || ''))
+        .filter(Boolean))];
+      if (memberIds.length) {
+        const [presenceResult, profilesResult, areasResult] =
+          await Promise.all([
+            client.from('advisor_availability')
+              .select('user_id,status,last_seen_at')
+              .eq('company_id', company.id)
+              .in('user_id', memberIds),
+            client.from('app_profiles')
+              .select('user_id,full_name,active')
+              .in('user_id', memberIds),
+            client.from('advisor_service_areas')
+              .select('user_id').eq('company_id', company.id)
+              .in('user_id', memberIds),
+          ]);
+        if (presenceResult.error || profilesResult.error || areasResult.error) {
+          availabilityError = 'No se pudo consultar la presencia de asesores.';
+        } else {
+          const presenceById = new Map((presenceResult.data ?? [])
+            .map((item) => [item.user_id, item]));
+          const activeProfileById = new Map((profilesResult.data ?? [])
+            .filter((item) => item.active !== false)
+            .map((item) => [item.user_id, item]));
+          const areaMembers = new Set((areasResult.data ?? [])
+            .map((item) => item.user_id));
+          const configuredAge =
+            Number(process.env.CHATPRO_ADVISOR_PRESENCE_MAX_AGE_SECONDS);
+          const maxAgeSeconds = Number.isFinite(configuredAge) &&
+            configuredAge >= 90 && configuredAge <= 900
+              ? Math.trunc(configuredAge) : 180;
+          const now = Date.now();
+          advisors = memberIds
+            .filter((id) => activeProfileById.has(id))
+            .map((id) => {
+              const presence = presenceById.get(id);
+              const lastSeen = Date.parse(
+                typeof presence?.last_seen_at === 'string'
+                  ? presence.last_seen_at : '',
+              );
+              const recent = Number.isFinite(lastSeen) &&
+                now - lastSeen >= 0 &&
+                now - lastSeen <= maxAgeSeconds * 1000;
+              const status = recent &&
+                ['available', 'busy', 'away'].includes(presence?.status ?? '')
+                  ? presence!.status as 'available' | 'busy' | 'away'
+                  : 'offline';
+              return {
+                userId: id,
+                fullName: activeProfileById.get(id)?.full_name ?? 'Asesor',
+                status,
+                hasAssignedArea: areaMembers.has(id),
+              };
+            });
+        }
+      }
+    }
 
     const { data: hours, error: hoursError } = await client
       .from('company_support_hours')
@@ -94,16 +173,23 @@ export class SupportSettingsController {
       ok: true,
       company,
       configuration: {
-        timezone: settings?.timezone ?? 'America/Bogota',
+        timezone: settings?.timezone ?? 'UTC',
         humanAttentionEnabled:
           settings?.human_attention_enabled !== false,
         autoReturnToAiHours:
           settings?.auto_return_to_ai_hours ?? 24,
         outsideHoursMessage:
-          settings?.outside_hours_message ?? '',
-        temporaryHandoffUntil:
-          typeof companySettings.temporary_handoff_until === 'string'
-            ? companySettings.temporary_handoff_until : '',
+          typeof settings?.outside_hours_message === 'string' &&
+          settings.outside_hours_message.trim()
+            ? settings.outside_hours_message.trim()
+            : DEFAULT_HANDOFF_NOTICES.outsideHours,
+        handoffMessages: {
+          assigned: currentHandoffMessages.assigned,
+          busy: currentHandoffMessages.busy,
+          noArea: currentHandoffMessages.noArea,
+        },
+        advisors,
+        availabilityError,
         advisorsCanTakeAi:
           settings?.advisors_can_take_ai === true,
         aiTakeAfterMinutes:
@@ -206,17 +292,36 @@ export class SupportSettingsController {
       };
     });
 
-    const changingTemporaryDate =
-      Object.prototype.hasOwnProperty.call(body, 'temporaryHandoffUntil');
-    const temporaryHandoffUntil =
-      typeof body.temporaryHandoffUntil === 'string'
-        ? body.temporaryHandoffUntil.trim() : '';
-    if (changingTemporaryDate && temporaryHandoffUntil &&
-      (!/^\d{4}-\d{2}-\d{2}$/.test(temporaryHandoffUntil) ||
-        Number.isNaN(new Date(temporaryHandoffUntil + 'T12:00:00Z').getTime()) ||
-        new Date(temporaryHandoffUntil + 'T12:00:00Z')
-          .toISOString().slice(0, 10) !== temporaryHandoffUntil)) {
-      throw new BadRequestException('La fecha temporal no es válida.');
+    const configuredTimezone =
+      typeof body.timezone === 'string' ? body.timezone.trim() : '';
+    if (configuredTimezone) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: configuredTimezone });
+      } catch {
+        throw new BadRequestException(
+          'Ingresa una zona horaria IANA válida (por ejemplo, America/Bogota).',
+        );
+      }
+    }
+    const changingHandoffMessages =
+      Object.prototype.hasOwnProperty.call(body, 'handoffMessages');
+    if (changingHandoffMessages &&
+      (!body.handoffMessages ||
+        typeof body.handoffMessages !== 'object' ||
+        Array.isArray(body.handoffMessages))) {
+      throw new BadRequestException('Los mensajes de transferencia no son válidos.');
+    }
+    const allowedNotices = changingHandoffMessages
+      ? ['assigned', 'busy', 'noArea']
+      : [];
+    for (const key of allowedNotices) {
+      const value = body.handoffMessages[key];
+      if (typeof value !== 'string' || !value.trim() ||
+          value.trim().length > 700) {
+        throw new BadRequestException(
+          'Cada mensaje de transferencia debe tener entre 1 y 700 caracteres.',
+        );
+      }
     }
 
     const { error: settingsError } = await client
@@ -224,6 +329,7 @@ export class SupportSettingsController {
       .upsert(
         {
           company_id: company.id,
+          ...(configuredTimezone ? { timezone: configuredTimezone } : {}),
           human_attention_enabled:
             body.humanAttentionEnabled !== false,
           auto_return_to_ai_hours: autoReturnToAiHours,
@@ -246,31 +352,40 @@ export class SupportSettingsController {
       throw new BadRequestException(settingsError.message);
     }
 
-    if (changingTemporaryDate) {
+    if (changingHandoffMessages) {
       const { data: currentConfig, error: configError } = await client
         .from('company_settings').select('settings')
         .eq('company_id', company.id).maybeSingle();
       if (configError || !currentConfig) {
         throw new BadRequestException(
-          configError?.message || 'No se encontró la configuración de la empresa.',
+          configError?.message || 'No existe la configuración de la empresa.',
         );
       }
       const currentSettings = currentConfig.settings &&
         typeof currentConfig.settings === 'object' &&
         !Array.isArray(currentConfig.settings)
           ? currentConfig.settings as Record<string, unknown> : {};
-      const nextSettings = { ...currentSettings };
-      if (temporaryHandoffUntil) {
-        nextSettings.temporary_handoff_until = temporaryHandoffUntil;
-      } else {
-        delete nextSettings.temporary_handoff_until;
-      }
-      const { error: saveDateError } = await client
+      const existingMessages = currentSettings.handoff_messages &&
+        typeof currentSettings.handoff_messages === 'object' &&
+        !Array.isArray(currentSettings.handoff_messages)
+          ? currentSettings.handoff_messages as Record<string, unknown> : {};
+      const nextSettings: Record<string, unknown> = {
+        ...currentSettings,
+        handoff_messages: {
+          ...existingMessages,
+          assigned: body.handoffMessages.assigned.trim(),
+          busy: body.handoffMessages.busy.trim(),
+          noArea: body.handoffMessages.noArea.trim(),
+        },
+      };
+      // The obsolete December-specific override is no longer used.
+      delete nextSettings.temporary_handoff_until;
+      const { error: saveMessagesError } = await client
         .from('company_settings')
         .update({ settings: nextSettings })
         .eq('company_id', company.id);
-      if (saveDateError) {
-        throw new BadRequestException(saveDateError.message);
+      if (saveMessagesError) {
+        throw new BadRequestException(saveMessagesError.message);
       }
     }
 
