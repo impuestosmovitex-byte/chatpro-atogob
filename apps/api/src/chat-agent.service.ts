@@ -14,7 +14,7 @@ import { ShopifyService } from './shopify.service';
 import { SupabaseService } from './supabase.service';
 import { MetaSocialMessagingService } from './meta-social-messaging.service';
 import { WhatsappMessagingService } from './whatsapp-messaging.service';
-import { temporaryHandoffActive } from './temporary-handoff-notice';
+import { formatHandoffNotice } from './handoff-notices';
 
 type JsonObject = Record<string, unknown>;
 
@@ -5601,40 +5601,12 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
             },
           );
 
-        const context =
-          updatedSession.context &&
-          typeof updatedSession.context === 'object'
-            ? updatedSession.context as Record<string, unknown>
-            : {};
-        const handoff =
-          context.handoff &&
-          typeof context.handoff === 'object' &&
-          !Array.isArray(context.handoff)
-            ? context.handoff as Record<string, unknown>
-            : {};
-        const customCustomerMessage =
-          typeof args.customer_message === 'string'
-            ? args.customer_message.trim().slice(0, 700)
-            : '';
-
         // On real handoff, never let a model-supplied promise overwrite
         // the actual outside-hours / no-advisor status determined by MW1.
-        const temporaryNoticeActive = temporaryHandoffActive(
-          handoff.temporary_handoff_until,
-          handoff.temporary_handoff_timezone,
-        ) && typeof handoff.temporary_customer_message === 'string' &&
-          Boolean(handoff.temporary_customer_message.trim());
-        const verifiedMessage = this.humanAttentionMessage(updatedSession);
-        const customerMessage =
-          updatedSession.attentionStatus === 'waiting' || temporaryNoticeActive
-          ? verifiedMessage
-          : customCustomerMessage
-            ? `${customCustomerMessage}${!temporaryNoticeActive &&
-                typeof handoff.support_hours_label === 'string' &&
-                handoff.support_hours_label.trim()
-                  ? ` Nuestro horario de asesores es ${handoff.support_hours_label.trim()}.`
-                  : ''}`
-            : verifiedMessage;
+        // The backend's actual routing result selects the tenant's message.
+        // Do not let model-written text claim an advisor was assigned,
+        // invent opening times, or override admin-configured copy.
+        const customerMessage = this.humanAttentionMessage(updatedSession);
 
         return {
           ok: true,
@@ -7524,59 +7496,28 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
   private humanAttentionMessage(
     session: ConversationSession,
   ): string {
-    const context =
-      session.context &&
-      typeof session.context === 'object' &&
-      !Array.isArray(session.context)
-        ? session.context as JsonObject
-        : {};
     const handoff =
-      context.handoff &&
-      typeof context.handoff === 'object' &&
-      !Array.isArray(context.handoff)
-        ? context.handoff as JsonObject
-        : {};
+      session.context?.handoff &&
+      typeof session.context.handoff === 'object' &&
+      !Array.isArray(session.context.handoff)
+        ? session.context.handoff as JsonObject : {};
     const status =
-      typeof handoff.status === 'string' ? handoff.status.trim() : '';
-    const hours =
-      typeof handoff.support_hours_label === 'string'
-        ? handoff.support_hours_label.trim()
-        : '';
-    const temporaryNotice =
-      typeof handoff.temporary_customer_message === 'string' &&
-      temporaryHandoffActive(
-        handoff.temporary_handoff_until,
-        handoff.temporary_handoff_timezone,
-      )
-        ? handoff.temporary_customer_message.trim() : '';
-    const schedule = temporaryNotice
-      ? '' : hours ? ` Nuestro horario de asesores es ${hours}.` : '';
+      typeof handoff.status === 'string' ? handoff.status : '';
+    const kind = session.attentionStatus === 'human'
+      ? 'assigned'
+      : status === 'waiting_outside_hours'
+        ? 'outsideHours'
+        : status === 'waiting_no_area'
+          ? 'noArea'
+          : 'busy';
 
-    if (session.attentionStatus !== 'human' && temporaryNotice) {
-      return temporaryNotice;
-    }
-
-    if (session.attentionStatus === 'human') {
-      return (
-        session.assignedToName
-          ? `Te voy a comunicar con ${session.assignedToName}, uno de nuestros asesores.`
-          : 'Te voy a comunicar con uno de nuestros asesores.'
-      ) + schedule;
-    }
-
-    if (status === 'waiting_outside_hours') {
-      return 'En este momento nuestros asesores están fuera del horario de atención. Tu solicitud quedó pendiente para que el equipo continúe cuando retome su jornada.' + schedule;
-    }
-
-    if (status === 'waiting_no_advisor') {
-      return 'En este momento no hay asesores disponibles para atenderte. Tu solicitud quedó pendiente para que el equipo la revise cuando haya disponibilidad.' + schedule;
-    }
-
-    if (status === 'waiting_no_area') {
-      return 'Tu solicitud quedó pendiente para que el equipo responsable la revise y continúe la atención.' + schedule;
-    }
-
-    return 'Tu solicitud quedó pendiente para que un asesor la revise y continúe contigo.' + schedule;
+    return formatHandoffNotice({
+      kind,
+      templates: handoff.messages,
+      advisorName: session.assignedToName,
+      hours: typeof handoff.support_hours_label === 'string'
+        ? handoff.support_hours_label : '',
+    });
   }
 
   private cleanReply(reply: string): string {
