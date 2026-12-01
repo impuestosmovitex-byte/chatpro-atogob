@@ -12,6 +12,7 @@ import {
 import type { Response } from 'express';
 import { ChatAgentService } from './chat-agent.service';
 import { AutomationRuntimeService } from './automation-runtime.service';
+import { bindingEventForAutomation, configuredButtonReply } from './automation-button-context';
 import { CartRecoveryContextService } from './cart-recovery-context.service';
 import { CustomerOrderService } from './customer-order.service';
 import { CompanyIntegrationService } from './company-integration.service';
@@ -3150,64 +3151,63 @@ export class WhatsappWebhookController {
 
       await this.conversationMemoryService.touchSession(session.id);
 
-      // Button clicks and exact replies to automation templates are handled
-      // by the configured action, before any AI/cart/order logic is invoked.
-      // Keep ordinary customer text in the normal conversation flow.
+      // Resolve the exact automation that the customer replied to,
+      // including ordinary text replies quoting a previously sent template.
+      // A unique execution event_key (shopify-order:<id>) is NOT the
+      // reusable company_template_bindings.event_key (order_created).
       const normalizedTemplateResponse = input.text.toLowerCase()
         .normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
       const explicitAutomationReply =
         /^(?:completar pago|hablar con (?:un )?asesor|hablar con (?:una )?asesora|consultar cancelacion)$/.test(
           normalizedTemplateResponse,
         );
-      if (input.templateButton || explicitAutomationReply) {
-        let repliedAutomation: {
-          eventKey: string;
-          automationKey: string;
-          payload: Record<string, unknown>;
-        } | null = null;
 
-        if (input.replyToProviderMessageId) {
-          try {
-            repliedAutomation =
-              await this.automationRuntimeService.findByProviderMessageId(
-                profile.id,
-                input.replyToProviderMessageId,
-              );
-          } catch (error) {
-            console.error(
-              'No se pudo identificar la automatización respondida:',
-              error,
+      let repliedAutomation: {
+        eventKey: string;
+        automationKey: string;
+        payload: Record<string, unknown>;
+      } | null = null;
+
+      if (input.replyToProviderMessageId) {
+        try {
+          repliedAutomation =
+            await this.automationRuntimeService.findByProviderMessageId(
+              profile.id, input.replyToProviderMessageId,
             );
-          }
-        }
-
-        const buttonAction =
-          await this.whatsappTemplateExecutionService.resolveButtonAction(
-            profile.id,
-            input.text,
-            repliedAutomation?.eventKey ?? '',
+        } catch (error) {
+          console.error(
+            'No se pudo identificar la plantilla automática respondida:',
+            error,
           );
+        }
+      }
+
+      const bindingEventKey = bindingEventForAutomation(repliedAutomation);
+      if (input.templateButton || explicitAutomationReply || repliedAutomation) {
+        // With a proven quoted automated message, NEVER look up an action
+        // from an unrelated template sharing the same button text.
+        const buttonAction =
+          !repliedAutomation || bindingEventKey
+            ? await this.whatsappTemplateExecutionService.resolveButtonAction(
+                profile.id,
+                input.text,
+                bindingEventKey ?? '',
+              )
+            : null;
 
         if (buttonAction) {
           const now = new Date().toISOString();
-
           session = await this.conversationMemoryService.updateSession(
             session.id,
             {
-              stage:
-                session.stage === 'sales'
-                  ? 'sales'
-                  : 'active',
+              stage: session.stage === 'sales' ? 'sales' : 'active',
               context: {
                 ...session.context,
                 last_template_interaction: {
                   action: buttonAction.action,
-                  event_key:
-                    buttonAction.eventKey ||
-                    repliedAutomation?.eventKey ||
-                    '',
-                  automation_key:
-                    repliedAutomation?.automationKey || '',
+                  event_key: buttonAction.eventKey,
+                  automation_key: repliedAutomation?.automationKey || '',
+                  source_execution_event: repliedAutomation?.eventKey || '',
                   button_text: buttonAction.buttonText,
                   source: 'whatsapp_template_button',
                   updated_at: now,
@@ -3221,46 +3221,68 @@ export class WhatsappWebhookController {
             session,
             phone: input.phone,
             action: buttonAction.action,
+            buttonText: buttonAction.buttonText,
+            config: buttonAction.config,
+            automationKey: repliedAutomation?.automationKey ?? '',
+            automationPayload: repliedAutomation?.payload ?? {},
           });
 
-          // Every recognized button completes its configured action here.
-          // A human-handoff button must NEVER fall through to general AI.
-          {
-            if (reply) {
-              const sentAiMessage14 = await this.whatsappMessagingService.sendText(
-                profile.id,
-                input.phone,
-                reply,
-              );
-
-              await this.conversationMemoryService.saveMessage({
-                companyId: profile.id,
-                sessionId: session.id,
-                customerPhone: input.phone,
-                message: reply,
-                sender: 'assistant',
-                authorType: 'ai',
-          providerMessageId: sentAiMessage14.messageId,
-                aiResponse: reply,
-              });
-
-              await this.conversationMemoryService.touchSession(session.id);
-            }
-
-            return;
+          // Do not call the generic AI/menu after an action was handled.
+          if (reply) {
+            const sentAiMessage14 = await this.whatsappMessagingService.sendText(
+              profile.id, input.phone, reply,
+            );
+            await this.conversationMemoryService.saveMessage({
+              companyId: profile.id,
+              sessionId: session.id,
+              customerPhone: input.phone,
+              message: reply,
+              sender: 'assistant',
+              authorType: 'ai',
+              providerMessageId: sentAiMessage14.messageId,
+              aiResponse: reply,
+            });
+            await this.conversationMemoryService.touchSession(session.id);
           }
+          return;
         }
 
-        // Meta/provider sometimes sends a payment button with an unexpected
-        // payload, preventing the exact template binding from resolving.
-        // For an EXPLICIT adviser/payment request, fail closed to human,
-        // never restart an empty AI cart. Other unmatched buttons retain
-        // their existing normal conversation routing.
-        if (explicitAutomationReply) {
+        if (repliedAutomation) {
+          // The customer may respond freely to a template rather than press
+          // its quick reply. Preserve the original workflow context and let
+          // the AI answer their question, without restarting the area menu.
+          const isCart = repliedAutomation.automationKey === 'abandoned_cart';
+          const now = new Date().toISOString();
+          session = await this.conversationMemoryService.updateSession(
+            session.id,
+            {
+              stage: isCart ? 'sales' : 'active',
+              context: {
+                ...session.context,
+                conversation_category: isCart ? 'sales' : 'service',
+                conversation_category_updated_at: now,
+                last_template_interaction: {
+                  action: 'free_text_reply',
+                  event_key: bindingEventKey ?? '',
+                  automation_key: repliedAutomation.automationKey,
+                  source_execution_event: repliedAutomation.eventKey,
+                  source: 'whatsapp_quoted_automation',
+                  updated_at: now,
+                },
+              },
+            },
+          );
+        }
+
+        if (explicitAutomationReply && !repliedAutomation &&
+            /^(?:hablar con (?:un )?asesor|hablar con (?:una )?asesora)$/.test(
+              normalizedTemplateResponse,
+            )) {
+          // A clear, independent request for a human can still be honoured.
           const reply = await this.requestCustomerServiceHuman(
             session,
-            'Cliente respondió a plantilla solicitando pago o asesor.',
-            'La acción de plantilla no se pudo identificar; un asesor debe finalizar el pago o atención solicitada.',
+            'Cliente solicitó expresamente atención humana.',
+            'Continuar la conversación según las instrucciones de la empresa.',
           );
           if (reply) {
             const sentAiMessage19 = await this.whatsappMessagingService.sendText(
@@ -3486,6 +3508,10 @@ export class WhatsappWebhookController {
     session: ConversationSession;
     phone: string;
     action: string;
+    buttonText: string;
+    config: Record<string, unknown>;
+    automationKey: string;
+    automationPayload: Record<string, unknown>;
   }): Promise<string | null> {
     const now = new Date().toISOString();
 
@@ -3558,13 +3584,23 @@ export class WhatsappWebhookController {
               order_updates_consent: {
                 accepted: true,
                 source: 'whatsapp_template_button',
+                automation_key: input.automationKey,
+                order_number: typeof input.automationPayload.order_number === 'string' ||
+                  typeof input.automationPayload.order_number === 'number'
+                    ? String(input.automationPayload.order_number) : '',
                 updated_at: now,
               },
             },
           },
         );
 
-        return 'Listo ✅ Seguirás recibiendo por este chat las actualizaciones disponibles de tu pedido.';
+        return configuredButtonReply(
+          input.config, input.buttonText,
+          '¡Perfecto! 😊 Te enviaremos por este medio las novedades que tengamos de tu pedido.',
+          typeof input.automationPayload.order_number === 'string' ||
+          typeof input.automationPayload.order_number === 'number'
+            ? String(input.automationPayload.order_number) : '',
+        );
 
       case 'confirm_cod_order':
         await this.conversationMemoryService.updateSession(
@@ -3583,7 +3619,10 @@ export class WhatsappWebhookController {
           },
         );
 
-        return 'Pedido confirmado ✅ Ahora confírmame el nombre de tu barrio para organizar la entrega.';
+        return configuredButtonReply(
+          input.config, input.buttonText,
+          'Pedido confirmado ✅ Ahora confírmame el nombre de tu barrio para organizar la entrega.',
+        );
 
       case 'payment_assistance':
         await this.conversationMemoryService.updateSession(
@@ -3602,7 +3641,13 @@ export class WhatsappWebhookController {
           },
         );
 
-        return 'Claro 😊 Cuéntame qué inconveniente tienes con el pago. No envíes claves, códigos de seguridad ni datos bancarios sensibles.';
+        return configuredButtonReply(
+          input.config, input.buttonText,
+          'Claro 😊 Cuéntame qué inconveniente tuviste al realizar el pago para ayudarte. No compartas claves ni códigos de seguridad.',
+          typeof input.automationPayload.order_number === 'string' ||
+          typeof input.automationPayload.order_number === 'number'
+            ? String(input.automationPayload.order_number) : '',
+        );
 
       case 'continue_payment':
         // Legacy button mapping: completing an already-created payment is
@@ -3612,6 +3657,35 @@ export class WhatsappWebhookController {
           'Cliente solicitó completar pago desde plantilla automática.',
           'El cliente respondió Completar pago. Continuar el pago ya iniciado, sin reiniciar carrito, productos ni checkout.',
         );
+
+      case 'cart_recovery_assistance': {
+        // A "talk to an advisor" button on a recoverable cart is a request
+        // for help, not sufficient evidence that an immediate human handoff
+        // is necessary. Preserve the commercial cart and ask for the issue.
+        const cartId = input.automationPayload.cartId;
+        await this.conversationMemoryService.updateSession(
+          input.session.id,
+          {
+            stage: 'sales',
+            context: {
+              ...input.session.context,
+              conversation_category: 'sales',
+              conversation_category_updated_at: now,
+              cart_recovery_assistance: {
+                status: 'waiting_for_issue',
+                source_automation: input.automationKey,
+                cart_id: typeof cartId === 'string' ? cartId : '',
+                updated_at: now,
+              },
+            },
+          },
+        );
+
+        return configuredButtonReply(
+          input.config, input.buttonText,
+          'Claro 😊 Cuéntame, ¿qué te impidió finalizar tu compra? Te ayudo a solucionarlo.',
+        );
+      }
 
       case 'request_human_agent':
         return this.requestCustomerServiceHuman(
@@ -3635,7 +3709,10 @@ export class WhatsappWebhookController {
           },
         );
 
-        return 'Perfecto 😊 Cuéntame qué producto te interesa y te ayudo.';
+        return configuredButtonReply(
+          input.config, input.buttonText,
+          'Perfecto 😊 Cuéntame qué producto te interesa y te ayudo.',
+        );
 
       case 'stop_commercial_followup':
         await this.conversationMemoryService.updateSession(
@@ -3651,7 +3728,10 @@ export class WhatsappWebhookController {
           },
         );
 
-        return 'Listo. No continuaremos este seguimiento comercial por WhatsApp.';
+        return configuredButtonReply(
+          input.config, input.buttonText,
+          'Listo. No continuaremos este seguimiento comercial por WhatsApp.',
+        );
 
       default:
         return null;
@@ -3817,6 +3897,40 @@ export class WhatsappWebhookController {
     );
     if (returnHandoff !== null) {
       return returnHandoff;
+    }
+
+    const cartHelp = session.context.cart_recovery_assistance &&
+      typeof session.context.cart_recovery_assistance === 'object' &&
+      !Array.isArray(session.context.cart_recovery_assistance)
+        ? session.context.cart_recovery_assistance as Record<string, unknown>
+        : null;
+    // An explicit request after the exploratory cart-help question is a
+    // genuine human request. A normal explanation of a checkout obstacle
+    // should continue with the IA and existing business tools.
+    if (cartHelp?.status === 'waiting_for_issue') {
+      const clean = text.normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      const wantsHuman =
+        /\b(?:quiero|necesito|comuniqueme|pasame|transfiereme|hablar con)\b.{0,55}\b(?:asesor|asesora|humano|persona real|agente)\b/.test(clean);
+      const refusesHuman =
+        /\b(?:no quiero|no necesito|sin)\b.{0,25}\b(?:asesor|asesora|humano|persona real)\b/.test(clean);
+      if (wantsHuman && !refusesHuman) {
+        return this.requestCustomerServiceHuman(
+          session,
+          'El cliente pidió expresamente un asesor tras explicar su dificultad para finalizar un carrito.',
+          'Revisar el carrito y continuar el proceso de compra desde el último mensaje; no reiniciar la venta.',
+        );
+      }
+      await this.conversationMemoryService.updateSession(session.id, {
+        context: {
+          ...session.context,
+          cart_recovery_assistance: {
+            ...cartHelp,
+            status: 'issue_received',
+            updated_at: new Date().toISOString(),
+          },
+        },
+      });
     }
 
     const cleanText = text.toLowerCase().trim();
