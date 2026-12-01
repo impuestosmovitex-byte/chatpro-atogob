@@ -3229,7 +3229,7 @@ export class WhatsappWebhookController {
 
           // Do not call the generic AI/menu after an action was handled.
           if (reply) {
-            const sent = await this.whatsappMessagingService.sendText(
+            const sentAiMessage14 = await this.whatsappMessagingService.sendText(
               profile.id, input.phone, reply,
             );
             await this.conversationMemoryService.saveMessage({
@@ -3239,7 +3239,7 @@ export class WhatsappWebhookController {
               message: reply,
               sender: 'assistant',
               authorType: 'ai',
-              providerMessageId: sent.messageId,
+              providerMessageId: sentAiMessage14.messageId,
               aiResponse: reply,
             });
             await this.conversationMemoryService.touchSession(session.id);
@@ -3285,7 +3285,7 @@ export class WhatsappWebhookController {
             'Continuar la conversación según las instrucciones de la empresa.',
           );
           if (reply) {
-            const sent = await this.whatsappMessagingService.sendText(
+            const sentAiMessage19 = await this.whatsappMessagingService.sendText(
               profile.id, input.phone, reply,
             );
             await this.conversationMemoryService.saveMessage({
@@ -3295,7 +3295,7 @@ export class WhatsappWebhookController {
               message: reply,
               sender: 'assistant',
               authorType: 'ai',
-              providerMessageId: sent.messageId,
+              providerMessageId: sentAiMessage19.messageId,
               aiResponse: reply,
             });
             await this.conversationMemoryService.touchSession(session.id);
