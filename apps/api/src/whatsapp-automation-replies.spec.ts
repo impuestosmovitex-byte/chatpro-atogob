@@ -3,6 +3,7 @@ import {
   configuredButtonReply,
 } from './automation-button-context';
 import { WhatsappWebhookController } from './whatsapp-webhook.controller';
+import { WhatsappTemplateExecutionService } from './whatsapp-template-execution.service';
 
 describe('WhatsApp template replies: exact automation origin', () => {
   it('maps unique order execution id to the business template event', () => {
@@ -241,5 +242,68 @@ describe('Configured automatic template actions', () => {
       }),
     );
     expect(webhook.requestCustomerServiceHuman).not.toHaveBeenCalled();
+  });
+});
+
+describe('Template button resolver uses the tenant and exact binding', () => {
+  function fixture() {
+    const rows = [
+      { company_id: 'tenant-one', event_key: 'abandoned_cart_step_1',
+        enabled: true, button_actions: { 'Hablar con un asesor': 'cart_recovery_assistance' },
+        config: { 'reply:Hablar con un asesor': 'Cuéntame qué pasó.' } },
+      { company_id: 'tenant-one', event_key: 'payment_pending',
+        enabled: true, button_actions: { 'Hablar con un asesor': 'request_human_agent' },
+        config: {} },
+      { company_id: 'tenant-two', event_key: 'abandoned_cart_step_1',
+        enabled: true, button_actions: { 'Hablar con un asesor': 'request_human_agent' },
+        config: {} },
+    ];
+    const filter = { company_id: '', event_key: '', enabled: false };
+    const q: any = {
+      select: () => q,
+      eq: (key: string, value: unknown) => {
+        (filter as any)[key] = value;
+        return q;
+      },
+      then: (resolve: any, reject: any) => Promise.resolve({
+        data: rows.filter((row) =>
+          row.company_id === filter.company_id &&
+          row.enabled === filter.enabled &&
+          (!filter.event_key || row.event_key === filter.event_key),
+        ),
+        error: null,
+      }).then(resolve, reject),
+    };
+    const svc = new WhatsappTemplateExecutionService(
+      { getClient: () => ({ from: () => q }) } as any,
+      {} as any,
+    );
+    return { svc, filter };
+  }
+
+  it('returns only the cart action from the matching company and event', async () => {
+    const { svc } = fixture();
+    expect(await svc.resolveButtonAction(
+      'tenant-one', 'Hablar con un asesor', 'abandoned_cart_step_1',
+    )).toEqual(expect.objectContaining({
+      action: 'cart_recovery_assistance',
+      eventKey: 'abandoned_cart_step_1',
+    }));
+  });
+
+  it('does not guess when one company has two identical button labels', async () => {
+    const { svc } = fixture();
+    expect(await svc.resolveButtonAction(
+      'tenant-one', 'Hablar con un asesor',
+    )).toBeNull();
+  });
+
+  it('does not use another company\'s button action', async () => {
+    const { svc } = fixture();
+    expect(await svc.resolveButtonAction(
+      'tenant-two', 'Hablar con un asesor', 'abandoned_cart_step_1',
+    )).toEqual(expect.objectContaining({
+      action: 'request_human_agent',
+    }));
   });
 });
