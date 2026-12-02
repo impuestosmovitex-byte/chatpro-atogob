@@ -3,6 +3,7 @@ import { CompanyIntegrationService } from './company-integration.service';
 import { IntegrationCredentialsService } from './integration-credentials.service';
 import { SupabaseService } from './supabase.service';
 import { MetaSocialAiService } from './meta-social-ai.service';
+import { SocialAudioArchiveService } from './social-audio-archive.service';
 
 type JsonObject = Record<string, unknown>;
 
@@ -54,6 +55,7 @@ export class MetaSocialMessageService {
     private readonly companyIntegrationService: CompanyIntegrationService,
     private readonly credentialsService: IntegrationCredentialsService,
     private readonly socialAiService: MetaSocialAiService,
+    private readonly socialAudioArchiveService: SocialAudioArchiveService,
   ) {}
 
   private markSocialInbound(
@@ -579,6 +581,31 @@ export class MetaSocialMessageService {
                 ? integration.config.api_version
                 : '',
           });
+
+        if (
+          savedSessionId &&
+          messageType === 'audio' &&
+          mediaUrl &&
+          providerMessageId
+        ) {
+          // Signed Instagram CDN links are temporary. Store incoming audio
+          // before it becomes inaccessible, with tenant-scoped private media.
+          try {
+            await this.socialAudioArchiveService.archiveInstagramAudio({
+              companyId: integration.companyId,
+              sessionId: savedSessionId,
+              providerMessageId,
+              remoteUrl: mediaUrl,
+            });
+          } catch (archiveError) {
+            // Preserve the incoming message even when Meta's media has
+            // already expired or its storage copy is temporarily unavailable.
+            console.warn(
+              '[ChatPro][Instagram][audio] No se pudo archivar nota de voz: ' +
+                (archiveError instanceof Error ? archiveError.message : 'error desconocido'),
+            );
+          }
+        }
 
         if (
           savedSessionId &&

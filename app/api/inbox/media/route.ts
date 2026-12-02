@@ -200,12 +200,18 @@ export async function GET(request: NextRequest) {
           message?: unknown;
         };
 
+        // NestJS sends { message: 'specific reason', error: 'Bad Request' }.
+        // Prefer the actionable message instead of displaying the generic
+        // HTTP status label to the customer support team.
         detail =
-          typeof parsed.error === 'string'
-            ? parsed.error
-            : typeof parsed.message === 'string'
-              ? parsed.message
-              : detail;
+          typeof parsed.message === 'string' && parsed.message.trim()
+            ? parsed.message
+            : Array.isArray(parsed.message) &&
+              parsed.message.every((item) => typeof item === 'string')
+              ? parsed.message.join('. ')
+              : typeof parsed.error === 'string'
+                ? parsed.error
+                : detail;
       } catch {
         // El detalle ya contiene la respuesta original.
       }

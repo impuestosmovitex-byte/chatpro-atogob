@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  BadGatewayException,
   Body,
   Controller,
   ForbiddenException,
@@ -25,6 +26,7 @@ import {
 import { SupabaseService } from './supabase.service';
 import { WhatsappMessagingService } from './whatsapp-messaging.service';
 import { MetaSocialInboxService } from './meta-social-inbox.service';
+import { SocialAudioArchiveService } from './social-audio-archive.service';
 import { MetaSocialMessagingService } from './meta-social-messaging.service';
 import {
   resolveInboxMediaFilename,
@@ -57,6 +59,7 @@ export class InboxController {
     private readonly chatAgentService: ChatAgentService,
     private readonly metaSocialInboxService: MetaSocialInboxService,
     private readonly metaSocialMessagingService: MetaSocialMessagingService,
+    private readonly socialAudioArchiveService: SocialAudioArchiveService,
   ) {}
 
   @Get()
@@ -1654,6 +1657,18 @@ export class InboxController {
       );
 
     if (socialMediaConversation) {
+      // Enforce the same company membership and inbox.view permission that
+      // protects text messages before serving a customer's voice recording.
+      const mediaActor = await this.actor(
+        sessionType,
+        userId,
+        fullName,
+        headerCompanyId,
+        roleKey,
+        socialMediaProfile.id,
+      );
+      this.assertView(mediaActor, socialMediaConversation.session);
+
       const client =
         this.supabaseService.getClient();
 
@@ -1661,7 +1676,7 @@ export class InboxController {
         await client
           .from('social_conversations')
           .select(
-            'id, session_id, media_url, message_type',
+            'id, session_id, media_url, message_type, provider_message_id, channel',
           )
           .eq('id', messageId)
           .eq('session_id', sessionId)
@@ -1684,8 +1699,34 @@ export class InboxController {
         );
       }
 
-      const location =
-        mediaRow.media_url.trim();
+      let location = mediaRow.media_url.trim();
+
+      if (
+        mediaRow.channel === 'instagram' &&
+        mediaRow.message_type === 'audio' &&
+        location.startsWith('https://') &&
+        typeof mediaRow.provider_message_id === 'string' &&
+        mediaRow.provider_message_id.trim()
+      ) {
+        // Older voice notes may still be recoverable while their temporary
+        // Meta URL remains valid; archive once to avoid future expiration.
+        try {
+          location = await this.socialAudioArchiveService.archiveInstagramAudio({
+            companyId: socialMediaProfile.id,
+            sessionId,
+            providerMessageId: mediaRow.provider_message_id.trim(),
+            remoteUrl: location,
+          });
+        } catch (error) {
+          console.warn(
+            '[ChatPro][Instagram][audio] No se pudo recuperar audio antiguo: ' +
+              (error instanceof Error ? error.message : 'error desconocido'),
+          );
+          throw new BadGatewayException(
+            'No se pudo recuperar este audio de Instagram. El enlace temporal de Meta puede haber caducado. Si continúa, pide al cliente que lo reenvíe.',
+          );
+        }
+      }
 
       if (
         location.startsWith('https://') ||

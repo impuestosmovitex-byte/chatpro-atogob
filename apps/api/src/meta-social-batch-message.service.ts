@@ -9,6 +9,7 @@ import { IntegrationCredentialsService } from './integration-credentials.service
 import { MetaSocialAiService } from './meta-social-ai.service';
 import { MetaSocialMessageService } from './meta-social-message.service';
 import { SupabaseService } from './supabase.service';
+import { SocialAudioArchiveService } from './social-audio-archive.service';
 
 type JsonObject = Record<string, unknown>;
 type SocialChannel = 'instagram' | 'messenger';
@@ -74,12 +75,14 @@ export class MetaSocialBatchMessageService {
     private readonly batchSocialAiService: MetaSocialAiService,
     private readonly batchConversationMemoryService: ConversationMemoryService,
     private readonly batchAgentSessionRuntimeService: AgentSessionRuntimeService,
+    socialAudioArchiveService: SocialAudioArchiveService,
   ) {
     this.legacy = new MetaSocialMessageService(
       batchSupabaseService,
       batchCompanyIntegrationService,
       credentialsService,
       batchSocialAiService,
+      socialAudioArchiveService,
     );
   }
 
