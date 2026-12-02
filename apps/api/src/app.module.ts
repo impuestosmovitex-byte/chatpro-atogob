@@ -46,6 +46,7 @@ import { MetaMessengerService } from './meta-messenger.service';
 import { MetaLeadAdsController } from './meta-lead-ads.controller';
 import { MetaLeadAdsService } from './meta-lead-ads.service';
 import { MetaSocialMessageService } from './meta-social-message.service';
+import { SocialAudioArchiveService } from './social-audio-archive.service';
 import { MetaSocialBatchMessageService } from './meta-social-batch-message.service';
 import { MetaSocialAiService } from './meta-social-ai.service';
 import { MetaSocialMessagingService } from './meta-social-messaging.service';
@@ -160,6 +161,7 @@ import { EffixWhatsappDeliveryService } from './effix-whatsapp-delivery.service'
     MetaSocialAiService,
     MetaSocialMessagingService,
     MetaSocialInboxService,
+    SocialAudioArchiveService,
     InstagramDeliveryReceiptService,
     WhatsappMessagingService,
     AppService,
