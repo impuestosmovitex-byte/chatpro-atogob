@@ -5,6 +5,7 @@ on:
     paths:
       - 'apps/api/src/chat-agent.service.ts'
       - 'apps/api/src/social-audio-archive.service.ts'
+      - 'app/api/inbox/media/route.ts'
       - 'apps/api/src/social-audio-archive.service.spec.ts'
       - 'apps/api/src/meta-social-message.service.ts'
       - 'apps/api/src/meta-social-batch-message.service.ts'
