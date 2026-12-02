@@ -1723,7 +1723,7 @@ export class InboxController {
               (error instanceof Error ? error.message : 'error desconocido'),
           );
           throw new BadGatewayException(
-            'Instagram ya no permite descargar esta nota de voz desde el enlace temporal. Pídele al cliente que la reenvíe.',
+            'No se pudo recuperar este audio de Instagram. El enlace temporal de Meta puede haber caducado. Si continúa, pide al cliente que lo reenvíe.',
           );
         }
       }
