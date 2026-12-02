@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { SupabaseService } from './supabase.service';
 
-const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
+// Matches the existing private Supabase bucket's 15 MB file limit.
+const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 
 /** Do not follow arbitrary URLs from a webhook or a database row. */
@@ -83,7 +84,7 @@ export async function downloadInstagramAudio(
 
     const declaredSize = Number(response.headers.get('content-length'));
     if (Number.isFinite(declaredSize) && declaredSize > MAX_AUDIO_BYTES) {
-      throw new Error('El audio de Meta supera el límite de 20 MB.');
+      throw new Error('El audio de Meta supera el límite de 15 MB.');
     }
     const mime = (response.headers.get('content-type') || '')
       .split(';')[0].trim().toLowerCase();
@@ -103,7 +104,7 @@ export async function downloadInstagramAudio(
       size += chunk.length;
       if (size > MAX_AUDIO_BYTES) {
         await reader.cancel();
-        throw new Error('El audio de Meta supera el límite de 20 MB.');
+        throw new Error('El audio de Meta supera el límite de 15 MB.');
       }
       chunks.push(chunk);
     }
