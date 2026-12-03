@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { ChatAgentService } from './chat-agent.service';
+import { chooseVisualComponent, chooseVisualItems, normalizeComponentText } from './visual-component-selection';
 import { AutomationRuntimeService } from './automation-runtime.service';
 import { bindingEventForAutomation, configuredButtonReply } from './automation-button-context';
 import { CartRecoveryContextService } from './cart-recovery-context.service';
@@ -1567,91 +1568,89 @@ export class WhatsappWebhookController {
         );
       }
 
+      // Take the last few actual customer text messages before the photo:
+      // captions alone do not represent the entire customer's selection.
+      const recentVisualHistory =
+        await this.conversationMemoryService.getRecentMessagesForAi(
+          session.id, 12,
+        );
+      const customerTexts = recentVisualHistory
+        .filter((entry) =>
+          entry.authorType === 'customer' &&
+          entry.messageType === 'text' &&
+          typeof entry.message === 'string',
+        )
+        .slice(-5)
+        .map((entry) => entry.message);
+      if (input.caption.trim()) customerTexts.push(input.caption.trim());
+
+      const describedParts = visualItems.map((item) =>
+        item.productName || item.category || item.summary);
+      const componentSelection = chooseVisualComponent({
+        description: analysis.summary,
+        parts: describedParts,
+        customerTexts,
+      });
+      const visualItemsToMatch = chooseVisualItems(
+        visualItems,
+        componentSelection.part,
+        (item) =>
+          [item.productName, item.category, item.summary].join(' '),
+      );
       const outfitQuestion =
-        this.chatAgentService.outfitClarificationForImage({
-          summary: analysis.summary,
-          category: analysis.category,
-          parts: visualItems.map((item) =>
-            item.productName || item.category || item.summary),
-          caption: input.caption || '',
-        });
-      if (outfitQuestion) {
-        const currentImageSession =
-          await this.conversationMemoryService.getSessionById(session.id);
-        await this.conversationMemoryService.updateSession(
-          currentImageSession.id,
-          {
-            context: {
-              ...currentImageSession.context,
-              pending_outfit_visual: {
-                received_at: new Date().toISOString(),
-                caption: input.caption || null,
-                summary: analysis.summary,
-                products: visualItems.map((item) => ({
-                  product_name: item.productName || null,
-                  category: item.category,
-                  summary: item.summary,
-                  search_terms: item.searchTerms,
-                  colors: item.colors,
-                })),
-              },
-            },
-          },
-        );
-        const conversationKey =
-          `${input.incomingPhoneNumberId}:${input.phone}`;
-        const canReply = await this.waitForInboundQuietWindow(
-          conversationKey, input.incomingMessageId,
-        );
-        if (!canReply || !this.isCurrentInboundMessage(
-          conversationKey, input.incomingMessageId,
-        )) {
-          return;
-        }
-        const sentAiMessage18 = await this.whatsappMessagingService.sendText(
-            profile.id, input.phone, outfitQuestion,
-          );
-        replySent = true;
-        await this.conversationMemoryService.saveMessage({
-          companyId: profile.id,
-          sessionId: session.id,
-          customerPhone: input.phone,
-          message: outfitQuestion,
-          sender: 'assistant',
-          authorType: 'ai',
-          providerMessageId: sentAiMessage18.messageId,
-          aiResponse: outfitQuestion,
-        });
-        await this.conversationMemoryService.touchSession(session.id);
-        return;
-      }
+        componentSelection.part || componentSelection.whole
+          ? null
+          : this.chatAgentService.outfitClarificationForImage({
+              summary: analysis.summary,
+              category: analysis.category,
+              parts: describedParts,
+              caption: input.caption || '',
+            });
 
       const matchedVisualItems = await Promise.all(
-        visualItems.map(async (visualItem) => ({
-          visualItem,
-          visualMatch:
-            await this.chatAgentService.matchIncomingVisualReference(
-              activeProfile,
-              activeSession,
-              {
-                imageDataUrl,
-                customerText: input.caption || '',
-                summary: visualItem.summary,
-                productName: visualItem.productName,
-                reference: visualItem.reference,
-                visiblePrice: visualItem.visiblePrice,
-                visibleText: [
-                  visualItem.visibleText,
-                  visualItem.variantText,
-                ]
-                  .filter(Boolean)
-                  .join(' | '),
-                category: visualItem.category,
-                colors: visualItem.colors,
-                searchTerms: visualItem.searchTerms,
-              },
-            ),
-        })),
+        visualItemsToMatch.map(async (visualItem) => {
+          const bundleDescription =
+            /\b(?:conjunto|combo|kit|set|bundle|paquete|pack)\b/i.test(
+              [visualItem.productName, visualItem.category].join(' '),
+            );
+          // The price and SKU read from a whole bundle are not evidence
+          // that an individual component exists or costs that amount.
+          const singlePartFromBundle =
+            Boolean(componentSelection.part) && bundleDescription;
+          return {
+            visualItem,
+            visualMatch:
+              await this.chatAgentService.matchIncomingVisualReference(
+                activeProfile,
+                activeSession,
+                {
+                  imageDataUrl,
+                  customerText: [
+                    input.caption,
+                    componentSelection.part ? 'solo ' + componentSelection.part : '',
+                  ].filter(Boolean).join(' '),
+                  summary: visualItem.summary,
+                  // A generic part label (e.g. "falda") is not a product
+                  // identity. Require real visual/catalog evidence instead
+                  // of accepting an exact text-name match with the bundle.
+                  productName: singlePartFromBundle
+                    ? '' : visualItem.productName,
+                  reference: singlePartFromBundle ? '' : visualItem.reference,
+                  visiblePrice: singlePartFromBundle ? '' : visualItem.visiblePrice,
+                  visibleText: singlePartFromBundle ? ''
+                    : [visualItem.visibleText, visualItem.variantText]
+                      .filter(Boolean).join(' | '),
+                  category: componentSelection.part || visualItem.category,
+                  previewOnly: true,
+                  colors: visualItem.colors,
+                  searchTerms: [
+                    ...(componentSelection.part ? [componentSelection.part] : []),
+                    ...visualItem.searchTerms,
+                  ],
+                },
+              ),
+          };
+        }),
       );
 
       const primaryVisualMatch = matchedVisualItems[0];
@@ -1768,6 +1767,31 @@ export class WhatsappWebhookController {
         updated_at: receivedAt,
       };
 
+      if (outfitQuestion) {
+        nextVisualContext.pending_outfit_visual = {
+          received_at: receivedAt,
+          caption: input.caption || null,
+          summary: analysis.summary,
+          products: visualReferences.map((reference) => ({
+            product_name: reference.product_name,
+            category: reference.category,
+            summary: reference.summary,
+            search_terms: reference.search_terms,
+            colors: reference.colors,
+          })),
+          references: visualReferences,
+        };
+        // Preview matching above is read-only. Keep the user's previous
+        // confirmed selection and existing cart unchanged until they choose.
+      } else if (componentSelection.part) {
+        delete nextVisualContext.pending_outfit_visual;
+        nextVisualContext.selected_visual_component = {
+          part: componentSelection.part,
+          source: 'customer_before_photo',
+          selected_at: receivedAt,
+        };
+      }
+
       nextVisualContext.commercial_last_customer_message_at =
         receivedAt;
 
@@ -1836,6 +1860,29 @@ export class WhatsappWebhookController {
           `[ChatPro][visual-clarification] Se conservaron las referencias visuales y se pidió intención a ${input.phone}`,
         );
 
+        return;
+      }
+
+      if (outfitQuestion) {
+        if (!this.isCurrentInboundMessage(
+          `${input.incomingPhoneNumberId}:${input.phone}`,
+          input.incomingMessageId,
+        )) return;
+        const sentAiMessage18 = await this.whatsappMessagingService.sendText(
+          profile.id, input.phone, outfitQuestion,
+        );
+        replySent = true;
+        await this.conversationMemoryService.saveMessage({
+          companyId: profile.id,
+          sessionId: session.id,
+          customerPhone: input.phone,
+          message: outfitQuestion,
+          sender: 'assistant',
+          authorType: 'ai',
+          providerMessageId: sentAiMessage18.messageId,
+          aiResponse: outfitQuestion,
+        });
+        await this.conversationMemoryService.touchSession(session.id);
         return;
       }
 
@@ -3931,6 +3978,85 @@ export class WhatsappWebhookController {
           },
         },
       });
+    }
+
+    const pendingVisual = session.context.pending_outfit_visual &&
+      typeof session.context.pending_outfit_visual === 'object' &&
+      !Array.isArray(session.context.pending_outfit_visual)
+        ? session.context.pending_outfit_visual as Record<string, unknown>
+        : null;
+    if (pendingVisual && Array.isArray(pendingVisual.references)) {
+      const refs = pendingVisual.references.filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item) && typeof item === 'object' && !Array.isArray(item),
+      );
+      const selection = chooseVisualComponent({
+        description: typeof pendingVisual.summary === 'string'
+          ? pendingVisual.summary : '',
+        parts: refs.map((r) => [
+          String(r.product_name || ''),
+          String(r.category || ''),
+          String(r.summary || ''),
+        ].join(' ')),
+        customerTexts: [text],
+      });
+      if (selection.part || selection.whole) {
+        const selected = chooseVisualItems(
+          refs,
+          selection.part,
+          (item) =>
+            [item.product_name, item.category, item.summary].join(' '),
+        );
+        const nextContext = { ...session.context };
+        delete nextContext.pending_outfit_visual;
+        nextContext.selected_visual_component = {
+          part: selection.part,
+          whole: selection.whole,
+          source: 'customer_after_photo',
+          selected_at: new Date().toISOString(),
+        };
+        const safeSelected = selected.map((item) => {
+          const product = item.matched_product &&
+            typeof item.matched_product === 'object' &&
+            !Array.isArray(item.matched_product)
+              ? item.matched_product as Record<string, unknown> : null;
+          const title = typeof product?.title === 'string'
+            ? normalizeComponentText(product.title) : '';
+          const matchIsFullSet = selection.part &&
+            /\b(?:conjunto|combo|kit|pack|set|bundle|paquete)\b/.test(title);
+          return matchIsFullSet ? {
+            ...item,
+            match_type: 'similar',
+            matched_product: null,
+          } : item;
+        });
+        if (safeSelected.length === 1 && selection.part) {
+          // A whole set cannot be advertised as a verified loose component.
+          nextContext.last_visual_reference = safeSelected[0];
+        }
+        const visualSession = await this.conversationMemoryService.updateSession(
+          session.id,
+          { stage: 'active', context: nextContext },
+        );
+        const matches = safeSelected.map((item) => ({
+          title: item.product_name,
+          category: item.category,
+          match_type: item.match_type,
+          matched_product: item.matched_product,
+          candidates: item.candidates,
+        }));
+        return this.chatAgentService.reply(
+          profile,
+          visualSession,
+          [
+            text,
+            '[SELECCION_VISUAL_CONFIRMADA]',
+            `El cliente ya eligió ${selection.whole ? 'el conjunto completo' : selection.part}. No vuelvas a preguntar si quiere todo el conjunto u otra pieza.`,
+            `Referencias visuales del mismo mensaje: ${JSON.stringify(matches)}`,
+            'Consulta SOLO las referencias individuales verificadas de ESTA empresa. Si la pieza solo existe en conjunto, explica esa condición; nunca atribuyas el precio del conjunto a la pieza. Si no hay coincidencia exacta, busca por la descripción de la pieza y pregunta solo el dato que falte; no exijas que reenvíe la foto ni el enlace original.',
+          ].join('\n'),
+        );
+      }
     }
 
     const cleanText = text.toLowerCase().trim();

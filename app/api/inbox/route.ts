@@ -248,6 +248,11 @@ export async function POST(request: NextRequest) {
       `${apiBase}/inbox/${encodeURIComponent(sessionId)}/${suffix}`,
     );
     target.searchParams.set('company', company);
+    if (action === 'message') {
+      // The client already renders an optimistic bubble; avoid fetching and
+      // serializing the whole chat again after Meta accepts the message.
+      target.searchParams.set('returnConversation', 'false');
+    }
 
     const response = await fetch(target, {
       method: 'POST',

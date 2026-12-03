@@ -1987,9 +1987,11 @@ export default function Home() {
       if (silent && afterCreatedAt) {
         params.set("after", afterCreatedAt);
       } else {
+        // Initial load needs history; repeated delivery-status checks need
+        // only the latest page. Merge keeps older messages on screen.
         params.set(
           "messageLimit",
-          String(HISTORY_PAGE_SIZE),
+          String(silent ? 35 : HISTORY_PAGE_SIZE),
         );
       }
 
@@ -2018,19 +2020,38 @@ export default function Home() {
             return current;
           }
 
+          const incoming = data.messages ?? [];
+          // Keep optimistic replies visible until an actual server message
+          // replaces them. Previously every 4-second poll erased outgoing
+          // bubbles before the Meta send had finished.
           const confirmedCurrentMessages = current.messages.filter(
             (item) =>
-              !(
-                typeof item.id === "string" &&
-                item.id.startsWith("optimistic-")
-              ),
+              !(typeof item.id === "string" &&
+                item.id.startsWith("optimistic-")),
+          );
+          const unresolvedOptimistic = current.messages.filter(
+            (item) => {
+              if (!(typeof item.id === "string" &&
+                  item.id.startsWith("optimistic-"))) return false;
+              return !incoming.some((confirmed) =>
+                confirmed.authorType === "advisor" &&
+                confirmed.message === item.message &&
+                confirmed.createdAt &&
+                item.createdAt &&
+                Math.abs(
+                  new Date(confirmed.createdAt).getTime() -
+                  new Date(item.createdAt).getTime(),
+                ) < 120000,
+              );
+            },
           );
 
-          // Refreshed server messages must win when the same message has a
-          // newer Meta delivery status. Preserve older, unreturned history.
+          // Updated Meta delivery status from the server wins, while an
+          // unconfirmed send stays rendered until acknowledged or failed.
           const combined = [
-            ...(data.messages ?? []),
+            ...incoming,
             ...confirmedCurrentMessages,
+            ...unresolvedOptimistic,
           ];
 
           const uniqueMessages: InboxMessage[] = [];
@@ -2401,9 +2422,28 @@ export default function Home() {
          * La actualización normal de la bandeja reconciliará después
          * el estado confirmado del servidor.
          */
+      } else if (action === "take" && data.session) {
+        // The backend already returned the real updated assignment. Show it
+        // immediately instead of waiting for a full list AND chat reload.
+        // Background polling continues to reconcile concurrent events.
+        const confirmed = data.session;
+        setSelected((current) =>
+          current?.session.id === sessionId
+            ? { ...current, session: { ...current.session, ...confirmed } }
+            : current,
+        );
+        setSessions((current) =>
+          current.map((item) =>
+            item.id === sessionId ? { ...item, ...confirmed } : item,
+          ),
+        );
+        void loadList(false);
       } else {
-        await loadList(false);
-        await openConversation(sessionId);
+        // Both refreshes are independent; do not serialize them.
+        await Promise.all([
+          loadList(false),
+          openConversation(sessionId),
+        ]);
       }
 
       const actionLabels: Record<
@@ -2433,7 +2473,9 @@ export default function Home() {
         });
 
         conversationDraftsRef.current[sessionId] = cleanMessage;
-        setMessage(cleanMessage);
+        if (activeSessionIdRef.current === sessionId) {
+          setMessage(cleanMessage);
+        }
       }
 
       setActionMessage("");

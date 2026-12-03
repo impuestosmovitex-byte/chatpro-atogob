@@ -90,33 +90,35 @@ export class InboxController {
       profile.id,
     );
 
-    const settings = await this.getAiTakeSettings(profile.id);
-
-    const payload = await this.conversationMemoryService.listInboxSessions(
-      companySlug,
-      {
-        status,
-        limit: Number(limit),
-        offset: Number(offset),
-        search,
-        advisorUserId: advisor,
-      },
-    );
-
-    const socialSessions =
-      await this.metaSocialInboxService.listSessions(profile.id, {
-        status,
-        limit: Number(limit),
-        search,
-        advisorUserId: advisor,
-      });
-
-    const automationSessions = includeAutomations === 'false'
-      ? []
-      : await this.conversationMemoryService.listAutomaticOnlyInboxSessions(
+    // Permissions are verified first. These four read-only queries are
+    // independent: running them concurrently avoids serial round trips
+    // each time a company refreshes the unified inbox.
+    const [settings, payload, socialSessions, automationSessions] =
+      await Promise.all([
+        this.getAiTakeSettings(profile.id),
+        this.conversationMemoryService.listInboxSessions(
           companySlug,
-          { status, offset: Number(offset), search },
-        );
+          {
+            status,
+            limit: Number(limit),
+            offset: Number(offset),
+            search,
+            advisorUserId: advisor,
+          },
+        ),
+        this.metaSocialInboxService.listSessions(profile.id, {
+          status,
+          limit: Number(limit),
+          search,
+          advisorUserId: advisor,
+        }),
+        includeAutomations === 'false'
+          ? Promise.resolve([])
+          : this.conversationMemoryService.listAutomaticOnlyInboxSessions(
+              companySlug,
+              { status, offset: Number(offset), search },
+            ),
+      ]);
 
     const mergedSessions = [
       ...payload.sessions,
@@ -526,6 +528,7 @@ export class InboxController {
       await this.metaSocialInboxService.getConversation(
         companyInfo,
         sessionId,
+        '', '', '20',
       );
 
     const conversation =
@@ -533,6 +536,7 @@ export class InboxController {
       (await this.conversationMemoryService.getInboxConversation(
         companySlug,
         sessionId,
+        '', '', '20',
       ));
 
     const actor = await this.actor(
@@ -2028,6 +2032,7 @@ export class InboxController {
     @Headers('x-chatpro-company-id') headerCompanyId = '',
     @Headers('x-chatpro-role-key') roleKey = '',
     @Query('company') company = '',
+    @Query('returnConversation') returnConversation = 'true',
     @Param('sessionId') sessionId = '',
     @Body() body: InboxBody = {},
   ) {
@@ -2051,6 +2056,7 @@ export class InboxController {
       await this.metaSocialInboxService.getConversation(
         companyInfo,
         sessionId,
+        '', '', '20',
       );
 
     const conversation =
@@ -2058,6 +2064,7 @@ export class InboxController {
       (await this.conversationMemoryService.getInboxConversation(
         companySlug,
         sessionId,
+        '', '', '20',
       ));
 
     const actor = await this.actor(
@@ -2145,6 +2152,16 @@ export class InboxController {
         throw new BadRequestException(detail.slice(0, 900));
       }
 
+      if (returnConversation === 'false') {
+        // The fast inbox client already has a local message bubble and polls
+        // for delivery receipts. Don't reload the whole chat on every send.
+        return {
+          ok: true,
+          providerMessageId: sent.messageId,
+          persistenceWarning: sent.persistenceWarning,
+        };
+      }
+
       // Never turn an already accepted Meta send into a client-side
       // "failed send" just because the follow-up history read timed out.
       let refreshed: Awaited<ReturnType<MetaSocialInboxService['getConversation']>> = null;
@@ -2197,6 +2214,12 @@ export class InboxController {
       conversation.session.id,
     );
 
+    if (returnConversation === 'false') {
+      return {
+        ok: true,
+        providerMessageId: sent.messageId,
+      };
+    }
     return {
       ok: true,
       conversation:
