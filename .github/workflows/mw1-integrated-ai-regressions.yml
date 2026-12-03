@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - 'apps/api/src/chat-agent.service.ts'
+      - 'apps/api/src/visual-component-selection.ts'
+      - 'apps/api/src/visual-component-selection.spec.ts'
+      - 'apps/api/src/inbox.controller.ts'
+      - 'app/page.tsx'
+      - 'app/api/inbox/route.ts'
       - 'apps/api/src/handoff-notices.ts'
       - 'apps/api/src/handoff-notices.spec.ts'
       - 'apps/api/src/support-settings.controller.ts'
@@ -35,7 +40,7 @@ jobs:
           cache-dependency-path: apps/api/package-lock.json
       # Unit tests do not need external ffmpeg executable download.
       - run: npm ci --ignore-scripts
-      - run: npm test -- --runInBand chat-agent.atogob-postsale.spec.ts chat-agent.business-scope.spec.ts customer-order.service.spec.ts whatsapp-order-lookup-continuity.spec.ts chat-agent.visual-sales.spec.ts whatsapp-ai-delivery.spec.ts handoff-notices.spec.ts support-hours-message.spec.ts whatsapp-automation-replies.spec.ts template-inbox-receipts.spec.ts
+      - run: npm test -- --runInBand chat-agent.atogob-postsale.spec.ts chat-agent.business-scope.spec.ts customer-order.service.spec.ts whatsapp-order-lookup-continuity.spec.ts chat-agent.visual-sales.spec.ts whatsapp-ai-delivery.spec.ts handoff-notices.spec.ts support-hours-message.spec.ts whatsapp-automation-replies.spec.ts template-inbox-receipts.spec.ts visual-component-selection.spec.ts
       - run: npm run build
 
   template-settings-web-build:
