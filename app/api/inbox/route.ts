@@ -13,7 +13,6 @@ type InboxRequestBody = {
   agentName?: unknown;
   message?: unknown;
   targetUserId?: unknown;
-  replyToProviderMessageId?: unknown;
   templateId?: unknown;
   variables?: unknown;
 };
@@ -249,6 +248,11 @@ export async function POST(request: NextRequest) {
       `${apiBase}/inbox/${encodeURIComponent(sessionId)}/${suffix}`,
     );
     target.searchParams.set('company', company);
+    if (action === 'message') {
+      // The client already renders an optimistic bubble; avoid fetching and
+      // serializing the whole chat again after Meta accepts the message.
+      target.searchParams.set('returnConversation', 'false');
+    }
 
     const response = await fetch(target, {
       method: 'POST',
@@ -259,7 +263,6 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify({
         message: text(body.message),
         targetUserId: text(body.targetUserId),
-        replyToProviderMessageId: text(body.replyToProviderMessageId),
       }),
       cache: 'no-store',
     });
