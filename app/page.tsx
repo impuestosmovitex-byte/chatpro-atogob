@@ -3,27 +3,6 @@
 import { AppSidebar } from "./components/AppSidebar";
 import { FormEvent, useEffect, useMemo, useState, useRef } from "react";
 
-const COMPOSER_EMOJIS = ["😀", "😊", "😍", "🥰", "😂", "😉", "😎", "🥹", "🙏", "👍", "❤️", "🔥", "🎉", "✅", "👌", "💛", "😘", "🤗", "🙌", "💯", "👗", "🛍️", "📦", "✨"];
-
-function ComposerEmojiPicker({ onSelect, onClose }: { onSelect: (emoji: string) => void; onClose: () => void }) {
-  return (
-    <div className="mw1-emoji-menu" role="group" aria-label="Seleccionar emoji">
-      <div className="mw1-emoji-menu-head">
-        <strong>Emojis</strong>
-        <button type="button" aria-label="Cerrar emojis" onClick={onClose}>×</button>
-      </div>
-      <div className="mw1-emoji-grid">
-        {COMPOSER_EMOJIS.map((emoji) => (
-          <button type="button" key={emoji} aria-label={`Insertar ${emoji}`} onMouseDown={(event) => event.preventDefault()} onClick={() => onSelect(emoji)}>
-            {emoji}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-
 type AttentionStatus = "ai" | "waiting" | "human" | "closed";
 
 type Contact = {
@@ -616,30 +595,8 @@ function ImageMessageViewer({ item }: { item: InboxMessage }) {
   const [loading, setLoading] = useState(true);
   const [imageError, setImageError] = useState("");
   const [viewerOpen, setViewerOpen] = useState(false);
-  const [requested, setRequested] = useState(false);
-  const placeholderRef = useRef<HTMLSpanElement | null>(null);
-
-  // Only load images near the visible conversation, avoiding hundreds of Graph calls.
-  useEffect(() => {
-    if (requested) return;
-    const node = placeholderRef.current;
-    if (!node) return;
-    if (typeof IntersectionObserver === "undefined") {
-      setRequested(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) setRequested(true);
-      },
-      { rootMargin: "160px" },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [requested]);
 
   useEffect(() => {
-    if (!requested) return;
     const controller = new AbortController();
     let objectUrl = "";
 
@@ -710,7 +667,7 @@ function ImageMessageViewer({ item }: { item: InboxMessage }) {
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [item.id, item.sessionId, requested]);
+  }, [item.id, item.sessionId]);
 
   useEffect(() => {
     if (!viewerOpen) {
@@ -734,9 +691,6 @@ function ImageMessageViewer({ item }: { item: InboxMessage }) {
     };
   }, [viewerOpen]);
 
-  if (!requested) {
-    return <span ref={placeholderRef} className="wa-image-loading"><button type="button" onClick={() => setRequested(true)}>Ver imagen</button></span>;
-  }
   if (loading) {
     return <small className="wa-image-loading">Cargando imagen…</small>;
   }
@@ -803,10 +757,8 @@ function AudioMessagePlayer({ item }: { item: InboxMessage }) {
   const [source, setSource] = useState("");
   const [loading, setLoading] = useState(true);
   const [playbackError, setPlaybackError] = useState("");
-  const [requested, setRequested] = useState(false);
 
   useEffect(() => {
-    if (!requested) return;
     const controller = new AbortController();
     let objectUrl = "";
 
@@ -880,13 +832,11 @@ function AudioMessagePlayer({ item }: { item: InboxMessage }) {
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [item.id, item.sessionId, requested]);
+  }, [item.id, item.sessionId]);
 
   return (
     <div className="wa-audio-message">
-      {!requested ? (
-        <button type="button" onClick={() => setRequested(true)}>▶ Escuchar audio</button>
-      ) : loading ? (
+      {loading ? (
         <span className="wa-audio-loading">Cargando audio…</span>
       ) : playbackError ? (
         <span className="wa-audio-error">{playbackError}</span>
@@ -895,7 +845,9 @@ function AudioMessagePlayer({ item }: { item: InboxMessage }) {
           controls
           preload="metadata"
           src={source}
-          onError={() => setPlaybackError("El navegador no pudo reproducir este audio.")}
+          onError={() =>
+            setPlaybackError("El navegador no pudo reproducir este audio.")
+          }
         >
           Tu navegador no permite reproducir este audio.
         </audio>
@@ -907,15 +859,14 @@ function AudioMessagePlayer({ item }: { item: InboxMessage }) {
   );
 }
 
+
 function FileMessageViewer({ item }: { item: InboxMessage }) {
   const [source, setSource] = useState("");
   const [loading, setLoading] = useState(true);
   const [mediaError, setMediaError] = useState("");
   const [viewerOpen, setViewerOpen] = useState(false);
-  const [requested, setRequested] = useState(false);
 
   useEffect(() => {
-    if (!requested) return;
     const controller = new AbortController();
     let objectUrl = "";
 
@@ -992,7 +943,7 @@ function FileMessageViewer({ item }: { item: InboxMessage }) {
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [item.id, item.sessionId, requested]);
+  }, [item.id, item.sessionId]);
 
   useEffect(() => {
     if (!viewerOpen || item.messageType !== "video") {
@@ -1016,9 +967,6 @@ function FileMessageViewer({ item }: { item: InboxMessage }) {
     };
   }, [viewerOpen, item.messageType]);
 
-  if (!requested) {
-    return <button type="button" className="wa-document-message" onClick={() => setRequested(true)}>{item.messageType === "video" ? "▶ Ver video" : "📄 Abrir documento"}</button>;
-  }
   if (loading) {
     return (
       <small className="wa-file-loading">
@@ -1246,11 +1194,6 @@ export default function Home() {
   const [presence, setPresence] = useState<AdvisorPresence | null>(null);
   const [presenceLoading, setPresenceLoading] = useState(false);
   const [message, setMessage] = useState("");
-  const [replyTarget, setReplyTarget] = useState<{
-    sessionId: string;
-    providerMessageId: string;
-    message: string;
-  } | null>(null);
   const [quickReplies, setQuickReplies] = useState<QuickReply[]>([]);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [templateLoading, setTemplateLoading] = useState(false);
@@ -1310,10 +1253,6 @@ export default function Home() {
   const [imageFiles, setImageFiles] = useState<File[]>([]);
   const [imagePreviewUrls, setImagePreviewUrls] = useState<string[]>([]);
   const [imageSending, setImageSending] = useState(false);
-  const [activeImagePreviewIndex, setActiveImagePreviewIndex] = useState(0);
-  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
-  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const imageDraftSessionRef = useRef("");
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [attachmentSending, setAttachmentSending] = useState(false);
   const [draggingFile, setDraggingFile] = useState(false);
@@ -1330,19 +1269,10 @@ export default function Home() {
   const manualConversationAbortRef = useRef<AbortController | null>(null);
   const listRequestRef = useRef(0);
   const listAbortRef = useRef<AbortController | null>(null);
-  const listBusyRef = useRef(false);
-  const lastListRefreshAtRef = useRef(0);
   const nextSessionsOffsetRef = useRef(0);
   const pendingSessionsTotalRef = useRef(0);
   const activeSessionIdRef = useRef("");
   const conversationDraftsRef = useRef<Record<string, string>>({});
-  // Keep unsent/awaiting-confirmation bubbles through automatic polling.
-  const pendingOutgoingRef = useRef<Set<string>>(new Set());
-  const pendingOutgoingSessionsRef = useRef<Map<string, {
-    sessionId: string;
-    message: string;
-    createdAt: string;
-  }>>(new Map());
   const loadingOlderMessagesRef = useRef(false);
   const preserveScrollOnPrependRef = useRef(false);
   const stickToBottomRef = useRef(true);
@@ -1638,14 +1568,6 @@ export default function Home() {
     const reset = options.reset === true;
     const lightRefresh = options.lightRefresh === true;
 
-    // An automatic refresh must never cancel an in-flight user-driven refresh.
-    if (lightRefresh && listBusyRef.current) return;
-    if (lightRefresh && Date.now() - lastListRefreshAtRef.current < 6500) return;
-    if (!append) {
-      lastListRefreshAtRef.current = Date.now();
-      listBusyRef.current = true;
-    }
-
     const listRequestId = append ? 0 : ++listRequestRef.current;
     const listController = append ? null : new AbortController();
 
@@ -1702,20 +1624,7 @@ export default function Home() {
         throw new Error(data.error || "No se pudo cargar la bandeja.");
       }
 
-      const incoming = (data.sessions ?? []).map((incomingSession) => {
-        const optimistic = pendingOutgoingSessionsRef.current;
-        const current = sessions.find((candidate) => candidate.id === incomingSession.id);
-        const active = current?.lastMessage;
-        if (!active?.id || !optimistic.has(active.id) ||
-            optimistic.get(active.id)?.sessionId !== incomingSession.id) {
-          return incomingSession;
-        }
-        return {
-          ...incomingSession,
-          lastMessage: active,
-          lastMessageAt: active.createdAt ?? incomingSession.lastMessageAt,
-        };
-      });
+      const incoming = data.sessions ?? [];
 
       if (append) {
         setSessions((current) => {
@@ -1796,9 +1705,6 @@ export default function Home() {
           : "No se pudo cargar la bandeja.",
       );
     } finally {
-      if (!append && listRequestId === listRequestRef.current) {
-        listBusyRef.current = false;
-      }
       if (append) {
         setLoadingMoreSessions(false);
       } else if (showSpinner) {
@@ -2081,9 +1987,11 @@ export default function Home() {
       if (silent && afterCreatedAt) {
         params.set("after", afterCreatedAt);
       } else {
+        // Initial load needs history; repeated delivery-status checks need
+        // only the latest page. Merge keeps older messages on screen.
         params.set(
           "messageLimit",
-          String(HISTORY_PAGE_SIZE),
+          String(silent ? 35 : HISTORY_PAGE_SIZE),
         );
       }
 
@@ -2112,32 +2020,38 @@ export default function Home() {
             return current;
           }
 
-          // Do not discard an outbound bubble before the server actually
-          // returns a matching saved message. Poll responses can be stale.
-          const returnedMessages = data.messages ?? [];
-          const confirmedCurrentMessages = current.messages.filter((item) => {
-            if (typeof item.id !== "string" || !item.id.startsWith("optimistic-")) {
-              return true;
-            }
-            const pending = pendingOutgoingSessionsRef.current.get(item.id);
-            if (!pending) return false;
-            const confirmed = returnedMessages.some((serverItem) =>
-              serverItem.authorType === "advisor" &&
-              serverItem.message === pending.message &&
-              Math.abs(new Date(serverItem.createdAt ?? 0).getTime() -
-                new Date(pending.createdAt).getTime()) < 120000);
-            if (confirmed) {
-              pendingOutgoingSessionsRef.current.delete(item.id);
-              pendingOutgoingRef.current.delete(item.id);
-            }
-            return !confirmed;
-          });
+          const incoming = data.messages ?? [];
+          // Keep optimistic replies visible until an actual server message
+          // replaces them. Previously every 4-second poll erased outgoing
+          // bubbles before the Meta send had finished.
+          const confirmedCurrentMessages = current.messages.filter(
+            (item) =>
+              !(typeof item.id === "string" &&
+                item.id.startsWith("optimistic-")),
+          );
+          const unresolvedOptimistic = current.messages.filter(
+            (item) => {
+              if (!(typeof item.id === "string" &&
+                  item.id.startsWith("optimistic-"))) return false;
+              return !incoming.some((confirmed) =>
+                confirmed.authorType === "advisor" &&
+                confirmed.message === item.message &&
+                confirmed.createdAt &&
+                item.createdAt &&
+                Math.abs(
+                  new Date(confirmed.createdAt).getTime() -
+                  new Date(item.createdAt).getTime(),
+                ) < 120000,
+              );
+            },
+          );
 
-          // Refreshed server messages must win when the same message has a
-          // newer Meta delivery status. Preserve older, unreturned history.
+          // Updated Meta delivery status from the server wins, while an
+          // unconfirmed send stays rendered until acknowledged or failed.
           const combined = [
-            ...(data.messages ?? []),
+            ...incoming,
             ...confirmedCurrentMessages,
+            ...unresolvedOptimistic,
           ];
 
           const uniqueMessages: InboxMessage[] = [];
@@ -2409,8 +2323,6 @@ export default function Home() {
 
     const sessionId = selected.session.id;
     const cleanMessage = message.trim();
-    const quoting = action === "message" && replyTarget?.sessionId === sessionId
-      ? replyTarget : null;
 
     if (action === "message" && !cleanMessage) return;
 
@@ -2422,12 +2334,6 @@ export default function Home() {
     const optimisticCreatedAt = new Date().toISOString();
 
     if (action === "message") {
-      pendingOutgoingRef.current.add(optimisticId);
-      pendingOutgoingSessionsRef.current.set(optimisticId, {
-        sessionId,
-        message: cleanMessage,
-        createdAt: optimisticCreatedAt,
-      });
       const optimisticMessage: InboxMessage = {
         id: optimisticId,
         sessionId,
@@ -2438,8 +2344,6 @@ export default function Home() {
         mediaMimeType: null,
         mediaStoragePath: null,
         mediaVoice: false,
-        replyToProviderMessageId: quoting?.providerMessageId || null,
-        replyToMessage: quoting?.message || null,
         createdAt: optimisticCreatedAt,
       };
 
@@ -2495,7 +2399,6 @@ export default function Home() {
           sessionId,
           action,
           message: action === "message" ? cleanMessage : undefined,
-          replyToProviderMessageId: quoting?.providerMessageId || undefined,
         }),
       });
 
@@ -2504,9 +2407,6 @@ export default function Home() {
         error?: string;
         message?: string;
         session?: ConversationSession;
-        conversation?: InboxConversation;
-        persistenceWarning?: string;
-        providerMessageId?: string | null;
       };
 
       if (!response.ok || !data.ok) {
@@ -2516,81 +2416,34 @@ export default function Home() {
       }
 
       if (action === "message") {
-        // The POST response already includes the server's canonical history.
-        // Reconcile immediately rather than waiting for the next polling cycle.
-        const serverConfirmedMessage =
-          (data.conversation?.messages ?? []).some((item) => {
-            if (item.authorType !== "advisor") return false;
-            if (data.providerMessageId) {
-              return item.providerMessageId === data.providerMessageId;
-            }
-            return item.message === cleanMessage &&
-              new Date(item.createdAt ?? 0).getTime() >=
-                new Date(optimisticCreatedAt).getTime() - 10000;
-          });
-        const preservePending = !serverConfirmedMessage;
-        if (data.conversation?.session?.id === sessionId) {
-          setSelected((current) => {
-            if (!current || current.session.id !== sessionId) return current;
-            const serverMessages = data.conversation!.messages ?? [];
-            const knownIds = new Set(serverMessages.map((item) => item.id).filter(Boolean));
-            return {
-              ...current,
-              session: data.conversation!.session,
-              messages: [
-                ...current.messages.filter((item) =>
-                  (preservePending || item.id !== optimisticId) &&
-                  !knownIds.has(item.id) &&
-                  !(typeof item.id === "string" && item.id.startsWith("optimistic-") &&
-                    !pendingOutgoingRef.current.has(item.id))),
-                ...serverMessages,
-              ].sort((a, b) =>
-                new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime()),
-            };
-          });
-        }
-        if (serverConfirmedMessage) {
-          pendingOutgoingRef.current.delete(optimisticId);
-          pendingOutgoingSessionsRef.current.delete(optimisticId);
-        }
-        if (!data.conversation) void openConversation(sessionId, true);
-        if (quoting) {
-          setReplyTarget((current) =>
-            current?.sessionId === sessionId &&
-            current.providerMessageId === quoting.providerMessageId
-              ? null : current
-          );
-        }
         /*
          * El mensaje y la lista ya fueron actualizados localmente.
          * No bloqueamos la interfaz haciendo dos consultas adicionales.
          * La actualización normal de la bandeja reconciliará después
          * el estado confirmado del servidor.
          */
-      } else if (action === "close") {
-        // The close endpoint has already confirmed success. A subsequent
-        // GET for that closed session is intentionally rejected by the API.
-        // Clear the active view instead of reopening it (400 Bad Request).
-        if (activeSessionIdRef.current === sessionId) {
-          activeSessionIdRef.current = "";
-          conversationRequestRef.current += 1;
-          silentConversationRequestRef.current += 1;
-          manualConversationAbortRef.current?.abort();
-          setSelected(null);
-          setMessage("");
-          setPreparedTemplate(null);
-          setTemplateOpen(false);
-        }
-        // Do not turn an already successful close into a reported failure
-        // merely because the follow-up list refresh was unsuccessful.
-        try {
-          await loadList(false);
-        } catch (refreshError) {
-          console.warn("[MW1][close] Chat cerrado; falló refrescar lista:", refreshError);
-        }
+      } else if (action === "take" && data.session) {
+        // The backend already returned the real updated assignment. Show it
+        // immediately instead of waiting for a full list AND chat reload.
+        // Background polling continues to reconcile concurrent events.
+        const confirmed = data.session;
+        setSelected((current) =>
+          current?.session.id === sessionId
+            ? { ...current, session: { ...current.session, ...confirmed } }
+            : current,
+        );
+        setSessions((current) =>
+          current.map((item) =>
+            item.id === sessionId ? { ...item, ...confirmed } : item,
+          ),
+        );
+        void loadList(false);
       } else {
-        await loadList(false);
-        await openConversation(sessionId);
+        // Both refreshes are independent; do not serialize them.
+        await Promise.all([
+          loadList(false),
+          openConversation(sessionId),
+        ]);
       }
 
       const actionLabels: Record<
@@ -2598,16 +2451,14 @@ export default function Home() {
         string
       > = {
         take: "Conversación tomada. La IA queda pausada mientras respondes.",
-        message: "Mensaje enviado.",
+        message: "Mensaje enviado por WhatsApp.",
         resume_ai: "Conversación devuelta a la IA.",
         close: "Conversación finalizada.",
       };
 
-      setActionMessage(data.persistenceWarning ?? actionLabels[action]);
+      setActionMessage(actionLabels[action]);
     } catch (caught) {
       if (action === "message") {
-        pendingOutgoingRef.current.delete(optimisticId);
-        pendingOutgoingSessionsRef.current.delete(optimisticId);
         setSelected((current) => {
           if (!current || current.session.id !== sessionId) {
             return current;
@@ -2843,7 +2694,6 @@ export default function Home() {
     }
 
     try {
-      setReplyTarget(null);
       clearAudioDraft();
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: true,
@@ -2989,131 +2839,6 @@ export default function Home() {
     }
   }
 
-  // iOS uses a visual viewport distinct from the layout viewport when its
-  // keyboard opens. Keep the entire chat shell (including the composer) inside
-  // that visible rectangle rather than letting floating controls drift upward.
-  useEffect(() => {
-    const root = document.documentElement;
-    const viewport = window.visualViewport;
-    const syncViewport = () => {
-      if (!window.matchMedia("(max-width: 760px)").matches) {
-        root.style.removeProperty("--mw1-visible-height");
-        root.style.removeProperty("--mw1-visible-top");
-        root.classList.remove("mw1-keyboard-open");
-        return;
-      }
-      const visibleHeight = Math.max(250, viewport?.height ?? window.innerHeight);
-      const offsetTop = Math.max(0, viewport?.offsetTop ?? 0);
-      root.style.setProperty("--mw1-visible-height", `${visibleHeight}px`);
-      root.style.setProperty("--mw1-visible-top", `${offsetTop}px`);
-      root.classList.toggle("mw1-keyboard-open", (window.innerHeight - visibleHeight) > 120);
-    };
-    syncViewport();
-    window.addEventListener("resize", syncViewport);
-    viewport?.addEventListener("resize", syncViewport);
-    viewport?.addEventListener("scroll", syncViewport);
-    return () => {
-      window.removeEventListener("resize", syncViewport);
-      viewport?.removeEventListener("resize", syncViewport);
-      viewport?.removeEventListener("scroll", syncViewport);
-      root.style.removeProperty("--mw1-visible-height");
-      root.style.removeProperty("--mw1-visible-top");
-      root.classList.remove("mw1-keyboard-open");
-    };
-  }, [selected?.session.id]);
-
-  // Keep only MW1's neutral grey emoji control. Some external page helpers
-  // insert emoji/quick-reply floating badges, which are neither the MW1 slash
-  // shortcuts nor MW1's built-in emoji picker. Never touch actual chat messages.
-  useEffect(() => {
-    if (typeof MutationObserver === "undefined") return;
-    let frame = 0;
-    const unwanted = new Set(["⚡", "😊"]);
-
-    const suppressDuplicateBadges = () => {
-      frame = 0;
-      document.body.querySelectorAll<HTMLElement>("button, [role='button'], span").forEach((node) => {
-        if (
-          node.closest(
-            ".mw1-emoji-control, .mw1-emoji-menu, .message-feed, " +
-            ".conversation-list, .context-panel, .chat-header, .main-sidebar, " +
-            ".quick-reply-menu, .wa-audio-composer",
-          )
-        ) return;
-
-        const value = node.textContent?.replace(/\uFE0F/g, "").trim();
-        if (!value || !unwanted.has(value)) return;
-        const candidate = node.closest<HTMLElement>("button, [role='button']") || node;
-        if (candidate.closest(".mw1-emoji-control, .mw1-emoji-menu, .message-feed")) return;
-        const text = candidate.textContent?.replace(/\uFE0F/g, "").trim();
-        if (!text || text.replace(/[⚡😊\s]/g, "") !== "") return;
-
-        const inComposer = Boolean(candidate.closest(".reply-box"));
-        let floating = false;
-        let ancestor: HTMLElement | null = candidate;
-        for (let level = 0; ancestor && level < 6; level += 1) {
-          if (["fixed", "absolute"].includes(window.getComputedStyle(ancestor).position)) {
-            floating = true;
-            break;
-          }
-          ancestor = ancestor.parentElement;
-        }
-        if (!inComposer && !floating) return;
-
-        candidate.style.setProperty("display", "none", "important");
-        candidate.setAttribute("aria-hidden", "true");
-      });
-    };
-    const schedule = () => {
-      if (frame) return;
-      frame = window.requestAnimationFrame(suppressDuplicateBadges);
-    };
-    schedule();
-    const observer = new MutationObserver(schedule);
-    observer.observe(document.body, { childList: true, subtree: true });
-    return () => {
-      observer.disconnect();
-      if (frame) window.cancelAnimationFrame(frame);
-    };
-  }, [selected?.session.id, imageFiles.length]);
-
-  function toggleComposerEmojiPicker() {
-    const next = !emojiPickerOpen;
-    setEmojiPickerOpen(next);
-    setQuickReplyOpen(false);
-    // Do not stack the iOS keyboard beneath MW1's own emoji palette.
-    if (next && window.matchMedia("(max-width: 760px)").matches) {
-      composerTextareaRef.current?.blur();
-    }
-  }
-
-  useEffect(() => {
-    if (!emojiPickerOpen) return;
-    const dismissOutside = (event: PointerEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest(".mw1-emoji-control")) {
-        setEmojiPickerOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", dismissOutside);
-    return () => document.removeEventListener("pointerdown", dismissOutside);
-  }, [emojiPickerOpen]);
-
-  function insertComposerEmoji(emoji: string) {
-    const input = composerTextareaRef.current;
-    const start = input?.selectionStart ?? message.length;
-    const end = input?.selectionEnd ?? start;
-    const next = message.slice(0, start) + emoji + message.slice(end);
-    setMessage(next);
-    const sessionId = selected?.session.id;
-    if (sessionId) conversationDraftsRef.current[sessionId] = next;
-    setEmojiPickerOpen(false);
-    requestAnimationFrame(() => {
-      input?.focus();
-      const caret = start + emoji.length;
-      input?.setSelectionRange(caret, caret);
-    });
-  }
-
   function clearImageDraft() {
     for (const previewUrl of imagePreviewUrls) {
       URL.revokeObjectURL(previewUrl);
@@ -3121,9 +2846,6 @@ export default function Home() {
 
     setImageFiles([]);
     setImagePreviewUrls([]);
-    setActiveImagePreviewIndex(0);
-    setEmojiPickerOpen(false);
-    imageDraftSessionRef.current = "";
 
     if (imageInputRef.current) {
       imageInputRef.current.value = "";
@@ -3131,7 +2853,6 @@ export default function Home() {
   }
 
   function removeImageDraft(index: number) {
-    setActiveImagePreviewIndex((current) => Math.max(0, current > index ? current - 1 : current === index ? Math.min(index, imageFiles.length - 2) : current));
     const previewUrl = imagePreviewUrls[index];
 
     if (previewUrl) {
@@ -3152,45 +2873,38 @@ export default function Home() {
 
   function selectImages(files: File[]) {
     if (!files.length) return;
-    if (recording || audioBlob || audioSending) {
-      setError("Primero envía o descarta la nota de voz antes de adjuntar fotografías.");
-      return;
-    }
 
     const allowed = new Set([
       "image/jpeg",
       "image/jpg",
       "image/png",
       "image/webp",
-      "image/gif",
-      "image/bmp",
-      "image/tiff",
     ]);
 
     const invalidFile = files.find((file) => !allowed.has(file.type));
 
     if (invalidFile) {
-      setError("Formato no permitido. Usa JPG, PNG, WEBP, GIF, BMP o TIFF.");
+      setError("Formato no permitido. Usa JPG, PNG o WEBP.");
       return;
     }
 
     const oversizedFile = files.find(
-      (file) => file.size > 25 * 1024 * 1024,
+      (file) => file.size > 8 * 1024 * 1024,
     );
 
     if (oversizedFile) {
       setError(
-        `La imagen ${oversizedFile.name || "seleccionada"} supera el límite de 25 MB.`,
+        `La imagen ${oversizedFile.name || "seleccionada"} supera el límite de 8 MB.`,
       );
       return;
     }
 
-    clearAttachmentDraft();
-    if (!imageFiles.length) {
-      imageDraftSessionRef.current = selected?.session.id || "";
-      setActiveImagePreviewIndex(0);
+    if (imageFiles.length + files.length > 10) {
+      setError("Puedes enviar hasta 10 imágenes por vez.");
+      return;
     }
-    setEmojiPickerOpen(false);
+
+    clearAttachmentDraft();
 
     setImageFiles((current) => [...current, ...files]);
     setImagePreviewUrls((current) => [
@@ -3227,13 +2941,6 @@ export default function Home() {
         jpeg: "image/jpeg",
         png: "image/png",
         webp: "image/webp",
-        gif: "image/gif",
-        bmp: "image/bmp",
-        tif: "image/tiff",
-        tiff: "image/tiff",
-        mov: "video/quicktime",
-        ppt: "application/vnd.ms-powerpoint",
-        pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         mp4: "video/mp4",
         "3gp": "video/3gpp",
         pdf: "application/pdf",
@@ -3255,9 +2962,6 @@ export default function Home() {
 
     if (!files.length) return;
 
-    // A quote is supported by the text send path only. Do not imply that
-    // audio, document or images will carry a native WhatsApp quoted reply.
-    setReplyTarget(null);
     if (!selected?.session.id) {
       setError("Primero abre la conversación para adjuntar archivos.");
       return;
@@ -3285,7 +2989,7 @@ export default function Home() {
 
     if (files.length > 1) {
       setError(
-        "Las fotografías se pueden seleccionar juntas. Los videos, audios y documentos se adjuntan uno por uno.",
+        "Puedes seleccionar hasta 10 imágenes a la vez. Los videos, audios y documentos se adjuntan uno por uno.",
       );
       return;
     }
@@ -3294,7 +2998,6 @@ export default function Home() {
     const allowed = new Set([
       "video/mp4",
       "video/3gpp",
-      "video/quicktime",
       "audio/aac",
       "audio/amr",
       "audio/mpeg",
@@ -3310,8 +3013,6 @@ export default function Home() {
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       "application/vnd.ms-excel",
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "application/vnd.ms-powerpoint",
-      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ]);
 
     if (!allowed.has(file.type)) {
@@ -3327,21 +3028,17 @@ export default function Home() {
       return;
     }
 
-    const isVideo = file.type.startsWith("video/");
-    const maxBytes = (isAudio ? 12 : isVideo ? 35 : 100) * 1024 * 1024;
+    const maxBytes = (isAudio ? 12 : 25) * 1024 * 1024;
     if (file.size > maxBytes) {
       setError(
         isAudio
           ? "El audio supera el límite de 12 MB."
-          : isVideo
-            ? "El video original supera los 35 MB admitidos para conversión."
-            : "El documento supera los 100 MB de WhatsApp.",
+          : "El archivo supera el límite de 25 MB.",
       );
       return;
     }
 
     clearImageDraft();
-    setEmojiPickerOpen(false);
     setAttachmentFile(file);
     if (imageInputRef.current) {
       imageInputRef.current.value = "";
@@ -3437,11 +3134,6 @@ export default function Home() {
 
   async function sendSelectedImages() {
     if (!selected?.session.id || !imageFiles.length) return;
-    if (imageDraftSessionRef.current && imageDraftSessionRef.current !== selected.session.id) {
-      setError("Estas imágenes pertenecen a otra conversación. Descarta el adjunto y vuelve a elegir las fotos en el chat correcto.");
-      return;
-    }
-    if (imageSending || actionLoading) return;
 
     setImageSending(true);
     setError("");
@@ -3451,7 +3143,6 @@ export default function Home() {
 
     try {
       for (let index = 0; index < imageFiles.length; index += 1) {
-        setActionMessage(`Enviando imagen ${index + 1} de ${imageFiles.length}…`);
         const imageFile = imageFiles[index];
         const form = new FormData();
 
@@ -3782,9 +3473,7 @@ export default function Home() {
     const fullRefreshVisibleList = () => {
       if (
         document.visibilityState === "visible" &&
-        !debouncedSearch.trim() &&
-        !listBusyRef.current &&
-        Date.now() - lastListRefreshAtRef.current >= 6500
+        !debouncedSearch.trim()
       ) {
         void loadList(false);
       }
@@ -3792,7 +3481,7 @@ export default function Home() {
 
     const lightTimer = window.setInterval(
       lightRefreshVisibleList,
-      8000,
+      5000,
     );
 
     const fullTimer = window.setInterval(
@@ -4618,7 +4307,6 @@ export default function Home() {
     !mobileSearch.trim();
 
   const selectedStatus = selected?.session.attentionStatus;
-  const selectedChannel = selected ? customerChannel(selected.session, selected.contact) : "whatsapp";
   const readOnlyAutomation =
     selected?.session.context?.read_only_automation === true;
   const showTakeButton =
@@ -5744,64 +5432,47 @@ export default function Home() {
                           <p>{item.message}</p>
                         )}
                         <time>{formatDate(item.createdAt)}</time>
-                        {selectedChannel === "whatsapp" &&
-                          !isInternalTest &&
-                          selected.session.attentionStatus === "human" &&
-                          item.authorType === "customer" &&
-                          item.providerMessageId ? (
-                            <button
-                              type="button"
-                              className="mw1-message-reply-action"
-                              title="Responder a este mensaje del cliente"
-                              aria-label="Responder a este mensaje del cliente"
-                              onClick={() => {
-                                setReplyTarget({
-                                  sessionId: selected.session.id,
-                                  providerMessageId: item.providerMessageId!,
-                                  message: item.message?.trim().slice(0, 300) || "Mensaje del cliente",
-                                });
-                                setEmojiPickerOpen(false);
-                                setQuickReplyOpen(false);
-                                window.requestAnimationFrame(() => composerTextareaRef.current?.focus());
-                              }}
-                            >
-                              ↩ Responder
-                            </button>
-                          ) : null}
                         {item.authorType !== "customer" && !isInternalTest && (
                           <div
-                            className={`mw1-message-delivery mw1-message-delivery--${item.deliveryStatus || "unknown"}`}
                             role="status"
-                            aria-live="polite"
                             aria-label={
                               item.deliveryStatus === "read"
-                                ? "Dos chulos azules: leído, confirmado por Meta"
+                                ? "Mensaje leído"
                                 : item.deliveryStatus === "delivered"
-                                  ? "Dos chulos: entregado, confirmado por Meta"
+                                  ? "Mensaje entregado"
                                   : item.deliveryStatus === "failed"
-                                    ? "Advertencia: Meta rechazó el mensaje"
+                                    ? "Mensaje no entregado"
                                     : item.deliveryStatus === "sent"
-                                      ? "Un chulo: enviado a Meta, sin confirmación posterior"
-                                      : "Entrega pendiente de confirmación"
+                                      ? "Enviado a Meta, entrega no confirmada"
+                                      : "Estado de entrega sin confirmar"
                             }
-                            title={item.providerError || (
-                              selectedChannel === "instagram"
-                                ? "Instagram: se muestra solo lo que Meta confirmó; una respuesta del cliente no equivale a un recibo de lectura."
-                                : "Estado de entrega comunicado por Meta"
-                            )}
+                            title={item.providerError || undefined}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "flex-end",
+                              gap: 5,
+                              fontSize: 11,
+                              marginTop: 4,
+                              color:
+                                item.deliveryStatus === "failed"
+                                  ? "#b91c1c"
+                                  : item.deliveryStatus === "read"
+                                    ? "#2563eb"
+                                    : "#64748b",
+                            }}
                           >
-                            <span className="mw1-delivery-checks" aria-hidden="true">
+                            <span aria-hidden="true">
                               {item.deliveryStatus === "failed" ? "⚠" :
                                 item.deliveryStatus === "read" || item.deliveryStatus === "delivered"
                                   ? "✓✓" : item.deliveryStatus === "sent" ? "✓" : "◷"}
                             </span>
-                            <span className="mw1-delivery-label">
+                            <span>
                               {item.deliveryStatus === "read" ? "Leído" :
                                 item.deliveryStatus === "delivered" ? "Entregado" :
-                                item.deliveryStatus === "failed" ? "Meta rechazó el envío" :
-                                item.deliveryStatus === "sent"
-                                  ? selectedChannel === "instagram" ? "Enviado a Instagram · sin recibo de entrega" : "Enviado · entrega sin confirmar"
-                                  : "Estado de entrega sin confirmar"}
+                                item.deliveryStatus === "failed" ? "No entregado" :
+                                item.deliveryStatus === "sent" ? "Enviado · pendiente de entrega" :
+                                "Entrega sin confirmar"}
                             </span>
                           </div>
                         )}
@@ -5934,30 +5605,7 @@ export default function Home() {
                     </button>
                   </form>
                 ) : selected.session.attentionStatus === "human" ? (
-                  <form className={`reply-box${imageFiles.length ? " has-image-draft" : ""}`} onSubmit={sendMessage}>
-                    <input
-                      ref={imageInputRef}
-                      type="file"
-                      multiple
-                      accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/tiff,video/mp4,video/3gpp,video/quicktime,audio/aac,audio/amr,audio/mpeg,audio/mp4,audio/ogg,audio/webm,audio/wav,application/pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
-                      hidden
-                      onChange={(event) => selectMediaFiles(event.target.files)}
-                    />
-                    {replyTarget?.sessionId === selected.session.id &&
-                      !recording && !audioBlob && !imageFiles.length && !attachmentFile ? (
-                      <div className="mw1-reply-target" role="status" aria-label="Respuesta a mensaje seleccionado">
-                        <div className="mw1-reply-target-text">
-                          <strong>Respondiendo al cliente</strong>
-                          <span>{replyTarget.message}</span>
-                        </div>
-                        <button
-                          type="button"
-                          aria-label="Cancelar respuesta citada"
-                          title="Cancelar respuesta citada"
-                          onClick={() => setReplyTarget(null)}
-                        >×</button>
-                      </div>
-                    ) : null}
+                  <form className="reply-box" onSubmit={sendMessage}>
                     {recording || (audioBlob && audioPreviewUrl) ? (
                       <div
                         className={`wa-audio-composer ${
@@ -6028,76 +5676,47 @@ export default function Home() {
                           </button>
                         )}
                       </div>
-                    ) : imageFiles.length > 0 ? (
-                      <div className="mw1-image-draft-panel">
-                        <header className="mw1-image-draft-header">
-                          <button type="button" className="mw1-image-draft-close" onClick={() => { clearImageDraft(); }} disabled={imageSending} aria-label="Cancelar adjunto y volver al chat">×</button>
-                          <div>
-                            <strong>Enviar fotos</strong>
-                            <small>{imageFiles.length} {imageFiles.length === 1 ? "imagen" : "imágenes"} · {Math.min(activeImagePreviewIndex + 1, imageFiles.length)} de {imageFiles.length}</small>
-                          </div>
-                          <button type="button" className="mw1-image-draft-add" onClick={() => imageInputRef.current?.click()} disabled={imageSending} aria-label="Agregar más fotos">+ Añadir</button>
-                        </header>
-                        <div className="mw1-image-draft-stage">
-                          <img
-                            src={imagePreviewUrls[Math.min(activeImagePreviewIndex, imagePreviewUrls.length - 1)]}
-                            alt={`Vista previa de la imagen ${activeImagePreviewIndex + 1}`}
-                          />
-                        </div>
-                        <div className="mw1-image-draft-thumbnails" aria-label="Fotos preparadas para enviar">
-                          {imageFiles.map((imageFile, index) => (
-                            <div className={`mw1-image-draft-thumb${index === activeImagePreviewIndex ? " active" : ""}`} key={`${imageFile.name}-${imageFile.lastModified}-${index}`}>
-                              <button type="button" className="mw1-thumb-select" onClick={() => setActiveImagePreviewIndex(index)} aria-label={`Ver foto ${index + 1}`} aria-pressed={index === activeImagePreviewIndex}>
-                                <img src={imagePreviewUrls[index]} alt="" />
-                              </button>
-                              <button type="button" className="mw1-thumb-remove" onClick={() => removeImageDraft(index)} disabled={imageSending} aria-label={`Quitar foto ${index + 1}`}>×</button>
-                            </div>
-                          ))}
-                        </div>
-                        <div className="mw1-image-draft-footer">
-                          <div className="mw1-caption-compose">
-                            <div className="mw1-emoji-control">
-                              <button type="button" className="mw1-emoji-toggle" onClick={toggleComposerEmojiPicker} aria-expanded={emojiPickerOpen} aria-label="Elegir emoji para la descripción" disabled={imageSending}>☺</button>
-                              {emojiPickerOpen ? <ComposerEmojiPicker onSelect={insertComposerEmoji} onClose={() => setEmojiPickerOpen(false)} /> : null}
-                            </div>
-                            <textarea
-                              ref={composerTextareaRef}
-                              value={message}
-                              maxLength={1024}
-                              rows={1}
-                              onChange={(event) => {
-                                setMessage(event.target.value);
-                                if (selected?.session.id) conversationDraftsRef.current[selected.session.id] = event.target.value;
-                              }}
-                              onPaste={handleComposerPaste}
-                              onKeyDown={(event) => {
-                                if (event.key === "Escape") setEmojiPickerOpen(false);
-                                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                                  event.preventDefault();
-                                  if (!imageSending) void sendSelectedImages();
-                                }
-                              }}
-                              placeholder="Escribe un mensaje para acompañar las fotos…"
-                              onFocus={() => setEmojiPickerOpen(false)}
-                              aria-label="Mensaje opcional para las fotografías"
-                            />
-                          </div>
-                          <button type="submit" className="mw1-image-draft-send" disabled={imageSending} aria-label={`Enviar ${imageFiles.length} imágenes`}>
-                            {imageSending ? "Enviando…" : "➤"}
-                          </button>
-                        </div>
-                        <small className="mw1-caption-note">El mensaje acompaña la primera imagen. Shift + Enter para nueva línea.</small>
-                      </div>
                     ) : (
                       <>
+                        {imageFiles.map((imageFile, index) => {
+                          const imagePreviewUrl = imagePreviewUrls[index];
+
+                          if (!imagePreviewUrl) return null;
+
+                          return (
+                            <div
+                              className="wa-image-composer"
+                              key={`${imageFile.name}-${imageFile.lastModified}-${index}`}
+                            >
+                              <button
+                                type="button"
+                                className="wa-image-remove"
+                                onClick={() => removeImageDraft(index)}
+                                disabled={imageSending}
+                                aria-label={`Quitar imagen ${index + 1}`}
+                                title="Quitar imagen"
+                              >
+                                ×
+                              </button>
+                              <img
+                                src={imagePreviewUrl}
+                                alt={`Vista previa de la imagen ${index + 1}`}
+                              />
+                              <div>
+                                <strong>
+                                  {imageFile.name || `Imagen ${index + 1}`}
+                                </strong>
+                                <small>
+                                  {(imageFile.size / 1024 / 1024).toFixed(2)} MB
+                                </small>
+                              </div>
+                            </div>
+                          );
+                        })}
+
                         <div className="reply-compose">
-                          <div className="mw1-emoji-control">
-                            <button type="button" className="mw1-emoji-toggle" onClick={toggleComposerEmojiPicker} aria-expanded={emojiPickerOpen} aria-label="Elegir emoji">☺</button>
-                            {emojiPickerOpen ? <ComposerEmojiPicker onSelect={insertComposerEmoji} onClose={() => setEmojiPickerOpen(false)} /> : null}
-                          </div>
                           <div className="quick-reply-wrap">
                             <textarea
-                              ref={composerTextareaRef}
                               value={message}
                               onChange={(event) => {
                                 const next = event.target.value;
@@ -6113,12 +5732,12 @@ export default function Home() {
                                     next.trimStart().startsWith("/"),
                                 );
                               }}
-                              onFocus={() => {
-                                setEmojiPickerOpen(false);
+                              onFocus={() =>
                                 setQuickReplyOpen(
-                                  canUseQuickReplies && message.trimStart().startsWith("/"),
-                                );
-                              }}
+                                  canUseQuickReplies &&
+                                    message.trimStart().startsWith("/"),
+                                )
+                              }
                               onPaste={handleComposerPaste}
                               onKeyDown={(event) => {
                                 if (
@@ -6201,6 +5820,16 @@ export default function Home() {
                             </div>
                           ) : null}
 
+                          <input
+                            ref={imageInputRef}
+                            type="file"
+                            multiple
+                            accept="image/jpeg,image/png,image/webp,video/mp4,video/3gpp,audio/aac,audio/amr,audio/mpeg,audio/mp4,audio/ogg,audio/webm,audio/wav,application/pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                            hidden
+                            onChange={(event) =>
+                              selectMediaFiles(event.target.files)
+                            }
+                          />
                           {canSendMedia ? (
                             <button
                               type="button"
@@ -6230,35 +5859,57 @@ export default function Home() {
                             </button>
                           ) : null}
 
+                          {canSendAudio ? (
+                            <button
+                              type="button"
+                              className="wa-idle-icon"
+                              onClick={() => void startAudioRecording()}
+                              disabled={actionLoading || audioSending}
+                              aria-label="Grabar audio"
+                              title="Grabar audio"
+                            >
+                              <svg
+                                aria-hidden="true"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                <rect
+                                  x="9"
+                                  y="2"
+                                  width="6"
+                                  height="12"
+                                  rx="3"
+                                />
+                                <path d="M5 10a7 7 0 0 0 14 0" />
+                                <path d="M12 17v5" />
+                                <path d="M8 22h8" />
+                              </svg>
+                            </button>
+                          ) : null}
                         </div>
 
-                        {canSendAudio && !message.trim() && !attachmentFile ? (
-                          <button
-                            type="button"
-                            className="wa-text-send mw1-voice-primary"
-                            onClick={() => void startAudioRecording()}
-                            disabled={actionLoading || audioSending || imageSending || attachmentSending || recording}
-                            aria-label="Grabar audio"
-                            title="Grabar audio"
-                          >
-                            <svg aria-hidden="true" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <rect x="9" y="2" width="6" height="12" rx="3" />
-                              <path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8" />
-                            </svg>
-                          </button>
-                        ) : (
-                          <button
-                            className="wa-text-send"
-                            type="submit"
-                            disabled={actionLoading || imageSending || attachmentSending || (!message.trim() && !attachmentFile)}
-                            aria-label="Enviar mensaje"
-                            title="Enviar mensaje"
-                          >
-                            <span aria-hidden="true">
-                              {actionLoading || imageSending || attachmentSending ? "…" : "➤"}
-                            </span>
-                          </button>
-                        )}
+                        <button
+                          className="wa-text-send"
+                          type="submit"
+                          disabled={
+                            actionLoading ||
+                            imageSending ||
+                            attachmentSending ||
+                            (!message.trim() &&
+                              imageFiles.length === 0 &&
+                              !attachmentFile)
+                          }
+                          aria-label="Enviar mensaje"
+                          title="Enviar mensaje"
+                        >
+                          <span aria-hidden="true">
+                            {actionLoading || imageSending || attachmentSending ? "…" : "➤"}
+                          </span>
+                        </button>
                       </>
                     )}
                   </form>
