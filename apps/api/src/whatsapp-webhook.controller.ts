@@ -1638,6 +1638,7 @@ export class WhatsappWebhookController {
                     : [visualItem.visibleText, visualItem.variantText]
                       .filter(Boolean).join(' | '),
                   category: componentSelection.part || visualItem.category,
+                  previewOnly: true,
                   colors: visualItem.colors,
                   searchTerms: [
                     ...(componentSelection.part ? [componentSelection.part] : []),
@@ -1777,11 +1778,8 @@ export class WhatsappWebhookController {
           })),
           references: visualReferences,
         };
-        // Catalog matching during clarification must not preselect a bundle
-        // or overwrite a previous confirmed item.
-        delete nextVisualContext.selectedProduct;
-        delete nextVisualContext.selectedVariant;
-        delete nextVisualContext.selectedVariants;
+        // Preview matching above is read-only. Keep the user's previous
+        // confirmed selection and existing cart unchanged until they choose.
       } else if (componentSelection.part) {
         delete nextVisualContext.pending_outfit_visual;
         nextVisualContext.selected_visual_component = {
@@ -4014,16 +4012,30 @@ export class WhatsappWebhookController {
           source: 'customer_after_photo',
           selected_at: new Date().toISOString(),
         };
-        if (selected.length === 1 && selection.part) {
-          // Reference is evidence, not an authorization to sell a full
-          // set as an individual component.
-          nextContext.last_visual_reference = selected[0];
+        const safeSelected = selected.map((item) => {
+          const product = item.matched_product &&
+            typeof item.matched_product === 'object' &&
+            !Array.isArray(item.matched_product)
+              ? item.matched_product as Record<string, unknown> : null;
+          const title = typeof product?.title === 'string'
+            ? normalizeComponentText(product.title) : '';
+          const matchIsFullSet = selection.part &&
+            /\b(?:conjunto|combo|kit|pack|set|bundle|paquete)\b/.test(title);
+          return matchIsFullSet ? {
+            ...item,
+            match_type: 'similar',
+            matched_product: null,
+          } : item;
+        });
+        if (safeSelected.length === 1 && selection.part) {
+          // A whole set cannot be advertised as a verified loose component.
+          nextContext.last_visual_reference = safeSelected[0];
         }
         const visualSession = await this.conversationMemoryService.updateSession(
           session.id,
           { stage: 'active', context: nextContext },
         );
-        const matches = selected.map((item) => ({
+        const matches = safeSelected.map((item) => ({
           title: item.product_name,
           category: item.category,
           match_type: item.match_type,
