@@ -18,7 +18,8 @@ describe('WhatsApp AI Meta delivery receipts', () => {
     }
     const numberOfSendCalls =
       (source.match(/await this\.whatsappMessagingService\.sendText\(/g) ?? []).length;
-    expect(numberOfSendCalls).toBe(19);
+    // One redundant pre-catalog question path was consolidated.
+    expect(numberOfSendCalls).toBe(18);
     expect(count).toBe(numberOfSendCalls);
   });
 
