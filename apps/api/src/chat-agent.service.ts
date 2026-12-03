@@ -919,6 +919,7 @@ export class ChatAgentService {
       category: string;
       colors: string[];
       searchTerms: string[];
+      previewOnly?: boolean;
     },
   ): Promise<{
     matchType: 'exact' | 'similar' | 'none';
@@ -1229,17 +1230,19 @@ export class ChatAgentService {
       confidence: number,
       reason: string,
     ) => {
-      const selected = await this.selectProductByName(
-        session,
-        candidate.title,
-      );
-      const ok =
-        selected &&
-        typeof selected === 'object' &&
-        (selected as { ok?: unknown }).ok === true;
-
-      if (!ok) {
-        return null;
+      // A photo can depict multiple parts. Identifying a catalog candidate
+      // is NOT yet customer consent to select that SKU or its variants.
+      // In preview mode the active cart/selected item remains untouched.
+      if (!input.previewOnly) {
+        const selected = await this.selectProductByName(
+          session,
+          candidate.title,
+        );
+        const ok =
+          selected &&
+          typeof selected === 'object' &&
+          (selected as { ok?: unknown }).ok === true;
+        if (!ok) return null;
       }
 
       return {
