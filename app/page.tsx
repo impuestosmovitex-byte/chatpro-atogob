@@ -2020,19 +2020,38 @@ export default function Home() {
             return current;
           }
 
+          const incoming = data.messages ?? [];
+          // Keep optimistic replies visible until an actual server message
+          // replaces them. Previously every 4-second poll erased outgoing
+          // bubbles before the Meta send had finished.
           const confirmedCurrentMessages = current.messages.filter(
             (item) =>
-              !(
-                typeof item.id === "string" &&
-                item.id.startsWith("optimistic-")
-              ),
+              !(typeof item.id === "string" &&
+                item.id.startsWith("optimistic-")),
+          );
+          const unresolvedOptimistic = current.messages.filter(
+            (item) => {
+              if (!(typeof item.id === "string" &&
+                  item.id.startsWith("optimistic-"))) return false;
+              return !incoming.some((confirmed) =>
+                confirmed.authorType === "advisor" &&
+                confirmed.message === item.message &&
+                confirmed.createdAt &&
+                item.createdAt &&
+                Math.abs(
+                  new Date(confirmed.createdAt).getTime() -
+                  new Date(item.createdAt).getTime(),
+                ) < 120000,
+              );
+            },
           );
 
-          // Refreshed server messages must win when the same message has a
-          // newer Meta delivery status. Preserve older, unreturned history.
+          // Updated Meta delivery status from the server wins, while an
+          // unconfirmed send stays rendered until acknowledged or failed.
           const combined = [
-            ...(data.messages ?? []),
+            ...incoming,
             ...confirmedCurrentMessages,
+            ...unresolvedOptimistic,
           ];
 
           const uniqueMessages: InboxMessage[] = [];
@@ -2454,7 +2473,9 @@ export default function Home() {
         });
 
         conversationDraftsRef.current[sessionId] = cleanMessage;
-        setMessage(cleanMessage);
+        if (activeSessionIdRef.current === sessionId) {
+          setMessage(cleanMessage);
+        }
       }
 
       setActionMessage("");
