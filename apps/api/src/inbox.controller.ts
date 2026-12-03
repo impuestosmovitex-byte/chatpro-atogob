@@ -528,6 +528,7 @@ export class InboxController {
       await this.metaSocialInboxService.getConversation(
         companyInfo,
         sessionId,
+        '', '', '20',
       );
 
     const conversation =
@@ -535,6 +536,7 @@ export class InboxController {
       (await this.conversationMemoryService.getInboxConversation(
         companySlug,
         sessionId,
+        '', '', '20',
       ));
 
     const actor = await this.actor(
@@ -2030,6 +2032,7 @@ export class InboxController {
     @Headers('x-chatpro-company-id') headerCompanyId = '',
     @Headers('x-chatpro-role-key') roleKey = '',
     @Query('company') company = '',
+    @Query('returnConversation') returnConversation = 'true',
     @Param('sessionId') sessionId = '',
     @Body() body: InboxBody = {},
   ) {
@@ -2053,6 +2056,7 @@ export class InboxController {
       await this.metaSocialInboxService.getConversation(
         companyInfo,
         sessionId,
+        '', '', '20',
       );
 
     const conversation =
@@ -2060,6 +2064,7 @@ export class InboxController {
       (await this.conversationMemoryService.getInboxConversation(
         companySlug,
         sessionId,
+        '', '', '20',
       ));
 
     const actor = await this.actor(
@@ -2147,6 +2152,16 @@ export class InboxController {
         throw new BadRequestException(detail.slice(0, 900));
       }
 
+      if (returnConversation === 'false') {
+        // The fast inbox client already has a local message bubble and polls
+        // for delivery receipts. Don't reload the whole chat on every send.
+        return {
+          ok: true,
+          providerMessageId: sent.messageId,
+          persistenceWarning: sent.persistenceWarning,
+        };
+      }
+
       // Never turn an already accepted Meta send into a client-side
       // "failed send" just because the follow-up history read timed out.
       let refreshed: Awaited<ReturnType<MetaSocialInboxService['getConversation']>> = null;
@@ -2199,6 +2214,12 @@ export class InboxController {
       conversation.session.id,
     );
 
+    if (returnConversation === 'false') {
+      return {
+        ok: true,
+        providerMessageId: sent.messageId,
+      };
+    }
     return {
       ok: true,
       conversation:
