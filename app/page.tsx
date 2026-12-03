@@ -1987,9 +1987,11 @@ export default function Home() {
       if (silent && afterCreatedAt) {
         params.set("after", afterCreatedAt);
       } else {
+        // Initial load needs history; repeated delivery-status checks need
+        // only the latest page. Merge keeps older messages on screen.
         params.set(
           "messageLimit",
-          String(HISTORY_PAGE_SIZE),
+          String(silent ? 35 : HISTORY_PAGE_SIZE),
         );
       }
 
@@ -2401,9 +2403,28 @@ export default function Home() {
          * La actualización normal de la bandeja reconciliará después
          * el estado confirmado del servidor.
          */
+      } else if (action === "take" && data.session) {
+        // The backend already returned the real updated assignment. Show it
+        // immediately instead of waiting for a full list AND chat reload.
+        // Background polling continues to reconcile concurrent events.
+        const confirmed = data.session;
+        setSelected((current) =>
+          current?.session.id === sessionId
+            ? { ...current, session: { ...current.session, ...confirmed } }
+            : current,
+        );
+        setSessions((current) =>
+          current.map((item) =>
+            item.id === sessionId ? { ...item, ...confirmed } : item,
+          ),
+        );
+        void loadList(false);
       } else {
-        await loadList(false);
-        await openConversation(sessionId);
+        // Both refreshes are independent; do not serialize them.
+        await Promise.all([
+          loadList(false),
+          openConversation(sessionId),
+        ]);
       }
 
       const actionLabels: Record<
