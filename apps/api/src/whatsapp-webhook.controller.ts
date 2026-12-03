@@ -1630,8 +1630,11 @@ export class WhatsappWebhookController {
                     componentSelection.part ? 'solo ' + componentSelection.part : '',
                   ].filter(Boolean).join(' '),
                   summary: visualItem.summary,
+                  // A generic part label (e.g. "falda") is not a product
+                  // identity. Require real visual/catalog evidence instead
+                  // of accepting an exact text-name match with the bundle.
                   productName: singlePartFromBundle
-                    ? componentSelection.part! : visualItem.productName,
+                    ? '' : visualItem.productName,
                   reference: singlePartFromBundle ? '' : visualItem.reference,
                   visiblePrice: singlePartFromBundle ? '' : visualItem.visiblePrice,
                   visibleText: singlePartFromBundle ? ''
