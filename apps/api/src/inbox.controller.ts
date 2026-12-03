@@ -90,33 +90,35 @@ export class InboxController {
       profile.id,
     );
 
-    const settings = await this.getAiTakeSettings(profile.id);
-
-    const payload = await this.conversationMemoryService.listInboxSessions(
-      companySlug,
-      {
-        status,
-        limit: Number(limit),
-        offset: Number(offset),
-        search,
-        advisorUserId: advisor,
-      },
-    );
-
-    const socialSessions =
-      await this.metaSocialInboxService.listSessions(profile.id, {
-        status,
-        limit: Number(limit),
-        search,
-        advisorUserId: advisor,
-      });
-
-    const automationSessions = includeAutomations === 'false'
-      ? []
-      : await this.conversationMemoryService.listAutomaticOnlyInboxSessions(
+    // Permissions are verified first. These four read-only queries are
+    // independent: running them concurrently avoids serial round trips
+    // each time a company refreshes the unified inbox.
+    const [settings, payload, socialSessions, automationSessions] =
+      await Promise.all([
+        this.getAiTakeSettings(profile.id),
+        this.conversationMemoryService.listInboxSessions(
           companySlug,
-          { status, offset: Number(offset), search },
-        );
+          {
+            status,
+            limit: Number(limit),
+            offset: Number(offset),
+            search,
+            advisorUserId: advisor,
+          },
+        ),
+        this.metaSocialInboxService.listSessions(profile.id, {
+          status,
+          limit: Number(limit),
+          search,
+          advisorUserId: advisor,
+        }),
+        includeAutomations === 'false'
+          ? Promise.resolve([])
+          : this.conversationMemoryService.listAutomaticOnlyInboxSessions(
+              companySlug,
+              { status, offset: Number(offset), search },
+            ),
+      ]);
 
     const mergedSessions = [
       ...payload.sessions,
