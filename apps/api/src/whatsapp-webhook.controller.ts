@@ -1865,7 +1865,7 @@ export class WhatsappWebhookController {
           `${input.incomingPhoneNumberId}:${input.phone}`,
           input.incomingMessageId,
         )) return;
-        const sent = await this.whatsappMessagingService.sendText(
+        const sentAiMessage18 = await this.whatsappMessagingService.sendText(
           profile.id, input.phone, outfitQuestion,
         );
         replySent = true;
@@ -1876,7 +1876,7 @@ export class WhatsappWebhookController {
           message: outfitQuestion,
           sender: 'assistant',
           authorType: 'ai',
-          providerMessageId: sent.messageId,
+          providerMessageId: sentAiMessage18.messageId,
           aiResponse: outfitQuestion,
         });
         await this.conversationMemoryService.touchSession(session.id);
