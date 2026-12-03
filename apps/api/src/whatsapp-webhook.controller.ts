@@ -4051,7 +4051,7 @@ export class WhatsappWebhookController {
             `El cliente ya eligió ${selection.whole ? 'el conjunto completo' : selection.part}. No vuelvas a preguntar si quiere todo el conjunto u otra pieza.`,
             `Referencias visuales del mismo mensaje: ${JSON.stringify(matches)}`,
             'Consulta SOLO las referencias individuales verificadas de ESTA empresa. Si la pieza solo existe en conjunto, explica esa condición; nunca atribuyas el precio del conjunto a la pieza. Si no hay coincidencia exacta, busca por la descripción de la pieza y pregunta solo el dato que falte; no exijas que reenvíe la foto ni el enlace original.',
-          ].join('\\n'),
+          ].join('\n'),
         );
       }
     }
