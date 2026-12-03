@@ -604,9 +604,12 @@ export class MetaSocialInboxService {
       );
     }
 
+    // Only the updated session state is needed for the take response;
+    // don't re-fetch a full 120-message timeline after assigning an advisor.
     const conversation = await this.getConversation(
       company,
       sessionId,
+      '', '', '20',
     );
 
     if (!conversation) {
