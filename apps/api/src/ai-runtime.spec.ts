@@ -1,3 +1,4 @@
+import { PushNotificationService } from './push-notification.service';
 import OpenAI from 'openai';
 import { responseModel, responseOptions } from './ai-runtime';
 import { ChatAgentService } from './chat-agent.service';
@@ -36,4 +37,23 @@ test('second technical fault preserves context and alerts without handoff', asyn
   expect(await agent.handleTechnicalFailure('s', 'test')).not.toMatch(/asesor/);
   expect(updateSession.mock.calls[0][1].context).toMatchObject({ cart: [1], technical_failure_state: { count: 2 } });
   expect(reportAiIncident).toHaveBeenCalledTimes(1);
+});
+
+test('technical push is scoped to active administrators of the affected company', async () => {
+  const push = Object.create(PushNotificationService.prototype);
+  const filters: unknown[][] = [];
+  const from = (table: string) => ({
+    select() { return this; },
+    eq(...args: unknown[]) { filters.push(args); return this; },
+    in(...args: unknown[]) {
+      filters.push(args);
+      return { data: table === 'app_roles' ? [{ id: 'admin-id' }] : [{ user_id: 'owner-a' }] };
+    },
+  });
+  push.supabaseService = { getClient: () => ({ from }) };
+  push.sendToUser = jest.fn();
+  await push.notifyAiIncident('tenant-a');
+  expect(filters).toEqual([['key', ['admin', 'owner']], ['company_id', 'tenant-a'],
+    ['active', true], ['role_id', ['admin-id']]]);
+  expect(push.sendToUser).toHaveBeenCalledWith('tenant-a', 'owner-a', expect.any(Object));
 });
