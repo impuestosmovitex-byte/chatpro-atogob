@@ -13,6 +13,7 @@ type InboxRequestBody = {
   agentName?: unknown;
   message?: unknown;
   targetUserId?: unknown;
+  replyToProviderMessageId?: unknown;
   templateId?: unknown;
   variables?: unknown;
 };
@@ -263,6 +264,7 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify({
         message: text(body.message),
         targetUserId: text(body.targetUserId),
+        replyToProviderMessageId: action === "message" ? text(body.replyToProviderMessageId) : undefined,
       }),
       cache: 'no-store',
     });

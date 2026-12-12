@@ -78,3 +78,11 @@
     opacity: 0.65;
   }
 }
+
+/* Keep the last customer message and quote controls accessible while typing.
+   The activation card remains available in the chat list. */
+@media (max-width: 760px) {
+  :global(body:has(.mobile-conversation-shell .reply-box)) .card {
+    display: none;
+  }
+}
