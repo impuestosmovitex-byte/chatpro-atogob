@@ -1193,6 +1193,13 @@ export default function Home() {
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
   const [presence, setPresence] = useState<AdvisorPresence | null>(null);
   const [presenceLoading, setPresenceLoading] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<{
+    sessionId: string;
+    providerMessageId: string;
+    message: string;
+  } | null>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const sendingText = useRef(false);
   const [message, setMessage] = useState("");
   const [quickReplies, setQuickReplies] = useState<QuickReply[]>([]);
   const [templateOpen, setTemplateOpen] = useState(false);
@@ -1355,7 +1362,8 @@ export default function Home() {
 
   useEffect(() => {
     activeSessionIdRef.current = selected?.session.id ?? "";
-  }, [selected?.session.id]);
+    setReplyTarget(null);
+  }, [selected?.session.id, selected?.session.attentionStatus]);
 
   useEffect(() => {
     setMobileActionsOpen(false);
@@ -2322,9 +2330,12 @@ export default function Home() {
     if (!selected) return;
 
     const sessionId = selected.session.id;
+    const quoting = action === "message" && replyTarget?.sessionId === sessionId &&
+      customerChannel(selected.session, selected.contact) === "whatsapp" ? replyTarget : null;
     const cleanMessage = message.trim();
 
-    if (action === "message" && !cleanMessage) return;
+    if (action === "message" && (!cleanMessage || sendingText.current)) return;
+    if (action === "message") sendingText.current = true;
 
     if (action === "message") {
       stickToBottomRef.current = true;
@@ -2338,6 +2349,8 @@ export default function Home() {
         id: optimisticId,
         sessionId,
         message: cleanMessage,
+        replyToProviderMessageId: quoting?.providerMessageId ?? null,
+        replyToMessage: quoting?.message ?? null,
         sender: "assistant",
         authorType: "advisor",
         messageType: "text",
@@ -2399,6 +2412,7 @@ export default function Home() {
           sessionId,
           action,
           message: action === "message" ? cleanMessage : undefined,
+          replyToProviderMessageId: quoting?.providerMessageId,
         }),
       });
 
@@ -2416,6 +2430,7 @@ export default function Home() {
       }
 
       if (action === "message") {
+        setReplyTarget(current => current === quoting ? null : current);
         /*
          * El mensaje y la lista ya fueron actualizados localmente.
          * No bloqueamos la interfaz haciendo dos consultas adicionales.
@@ -2472,9 +2487,11 @@ export default function Home() {
           };
         });
 
-        conversationDraftsRef.current[sessionId] = cleanMessage;
+        const nextDraft = conversationDraftsRef.current[sessionId];
+        const restored = nextDraft ? message + "\n" + nextDraft : message;
+        conversationDraftsRef.current[sessionId] = restored;
         if (activeSessionIdRef.current === sessionId) {
-          setMessage(cleanMessage);
+          setMessage(restored);
         }
       }
 
@@ -2485,6 +2502,7 @@ export default function Home() {
           : "No se pudo completar la acción.",
       );
     } finally {
+      if (action === "message") sendingText.current = false;
       setActionLoading(false);
     }
   }
@@ -5432,6 +5450,29 @@ export default function Home() {
                           <p>{item.message}</p>
                         )}
                         <time>{formatDate(item.createdAt)}</time>
+                        {customerChannel(selected.session, selected.contact) === "whatsapp" &&
+                          !isInternalTest &&
+                          selected.session.attentionStatus === "human" &&
+                          item.authorType === "customer" &&
+                          item.providerMessageId ? (
+                            <button
+                              type="button" disabled={actionLoading}
+                              className="mw1-message-reply-action"
+                              title="Responder a este mensaje del cliente"
+                              aria-label="Responder a este mensaje del cliente"
+                              onClick={() => {
+                                setReplyTarget({
+                                  sessionId: selected.session.id,
+                                  providerMessageId: item.providerMessageId!,
+                                  message: item.message?.trim().slice(0, 300) || "Mensaje del cliente",
+                                });
+                                setQuickReplyOpen(false);
+                                window.requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                              }}
+                            >
+                              ↩ Responder
+                            </button>
+                          ) : null}
                         {item.authorType !== "customer" && !isInternalTest && (
                           <div
                             role="status"
@@ -5606,6 +5647,21 @@ export default function Home() {
                   </form>
                 ) : selected.session.attentionStatus === "human" ? (
                   <form className="reply-box" onSubmit={sendMessage}>
+                    {replyTarget?.sessionId === selected.session.id &&
+                      !recording && !audioBlob && !imageFiles.length && !attachmentFile ? (
+                      <div className="mw1-reply-target" role="status" aria-label="Respuesta a mensaje seleccionado">
+                        <div className="mw1-reply-target-text">
+                          <strong>Respondiendo al cliente</strong>
+                          <span>{replyTarget.message}</span>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Cancelar respuesta citada"
+                          title="Cancelar respuesta citada"
+                          onClick={() => setReplyTarget(null)}
+                        >×</button>
+                      </div>
+                    ) : null}
                     {recording || (audioBlob && audioPreviewUrl) ? (
                       <div
                         className={`wa-audio-composer ${
@@ -5717,6 +5773,7 @@ export default function Home() {
                         <div className="reply-compose">
                           <div className="quick-reply-wrap">
                             <textarea
+                              ref={composerTextareaRef}
                               value={message}
                               onChange={(event) => {
                                 const next = event.target.value;
