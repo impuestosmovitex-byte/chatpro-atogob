@@ -1,3 +1,4 @@
+import { responseModel, responseOptions } from './ai-runtime';
 import { Injectable } from '@nestjs/common';
 import OpenAI from 'openai';
 import { SupabaseService } from './supabase.service';
@@ -1377,17 +1378,14 @@ export class MetaSocialAiService {
       );
     }
 
-    this.client = new OpenAI({
-      apiKey,
-    });
+    this.client = new OpenAI({ apiKey, ...responseOptions });
 
     return this.client;
   }
 
   private getModel(): string {
     return (
-      process.env.OPENAI_MODEL?.trim() ||
-      'gpt-5-mini'
+      responseModel()
     );
   }
 }

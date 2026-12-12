@@ -1,3 +1,4 @@
+import { responseModel, responseOptions, failureStatus, unavailable } from './ai-runtime';
 import { splitWhatsappInboundWebhookMessages } from './whatsapp-webhook-batch';
 import OpenAI, { toFile } from 'openai';
 import {
@@ -502,12 +503,8 @@ export class WhatsappWebhookController {
           );
       }
 
-      const handoffReply =
-        await this.requestCustomerServiceHuman(
-          session,
-          input.reason,
-          input.summary,
-        );
+      this.conversationMemoryService.reportAiIncident(profile.id, session.id, input.reason);
+      const handoffReply = unavailable;
 
       if (input.notifyCustomer === false) {
         return;
@@ -535,16 +532,10 @@ export class WhatsappWebhookController {
           session.id,
         );
       } catch (notifyError) {
-        console.error(
-          `[ChatPro][inbound-failover] La sesión ${session.id} quedó transferida, pero falló el aviso al cliente:`,
-          notifyError,
-        );
+        console.error('[MW1][delivery-failure]', failureStatus(notifyError));
       }
     } catch (handoffError) {
-      console.error(
-        `[ChatPro][inbound-failover] No se pudo transferir ${input.phone}:`,
-        handoffError,
-      );
+      console.error('[MW1][delivery-failure]', failureStatus(handoffError));
     }
   }
 
@@ -2191,11 +2182,9 @@ export class WhatsappWebhookController {
       .join('\n')
       .slice(-12000);
 
-    const client = new OpenAI({ apiKey });
+    const client = new OpenAI({ apiKey, ...responseOptions });
     const model =
-      process.env.OPENAI_VISION_MODEL?.trim() ||
-      process.env.OPENAI_MODEL?.trim() ||
-      'gpt-5-mini';
+      responseModel(true);
     const dataUrl =
       `data:${mimeType};base64,${input.buffer.toString('base64')}`;
 
@@ -2500,11 +2489,9 @@ export class WhatsappWebhookController {
       );
     }
 
-    const client = new OpenAI({ apiKey });
+    const client = new OpenAI({ apiKey, ...responseOptions });
     const model =
-      process.env.OPENAI_VISION_MODEL?.trim() ||
-      process.env.OPENAI_MODEL?.trim() ||
-      'gpt-5-mini';
+      responseModel(true);
     const dataUrl =
       `data:${mimeType};base64,${input.buffer.toString('base64')}`;
 
@@ -2994,7 +2981,7 @@ export class WhatsappWebhookController {
       throw new Error('El audio descargado está vacío.');
     }
 
-    const client = new OpenAI({ apiKey });
+    const client = new OpenAI({ apiKey, ...responseOptions });
     const model =
       process.env.OPENAI_TRANSCRIPTION_MODEL?.trim() ||
       'gpt-4o-mini-transcribe';
@@ -3408,7 +3395,7 @@ export class WhatsappWebhookController {
         input.phone,
       );
 
-      let replySentToCustomer = false;
+      let sendStarted = false;
 
       try {
         const reply = (
@@ -3440,13 +3427,14 @@ export class WhatsappWebhookController {
           return;
         }
 
+        sendStarted = true;
         const sentAiMessage15 = await this.whatsappMessagingService.sendText(
           profile.id,
           input.phone,
           reply,
         );
 
-        replySentToCustomer = true;
+
 
         await this.conversationMemoryService.saveMessage({
           companyId: profile.id,
@@ -3463,50 +3451,12 @@ export class WhatsappWebhookController {
           session.id,
         );
       } catch (processingError) {
-        console.error(
-          `[ChatPro][reply-failover] Falló la respuesta automática de ${input.phone}:`,
-          processingError,
-        );
-
-        if (
-          !this.isCurrentInboundMessage(
-            `${input.incomingPhoneNumberId}:${input.phone}`,
-            input.incomingMessageId,
-          )
-        ) {
-          console.log(
-            `[ChatPro][reply-failover] No se transfiere ${input.phone} porque ya llegó un mensaje más reciente.`,
-          );
-          return;
-        }
-
-        let handoffReply = '';
-
-        try {
-          handoffReply =
-            await this.requestCustomerServiceHuman(
-              session,
-              'Fallo técnico durante la respuesta automática.',
-              'La respuesta automática no pudo completarse. El cliente necesita que un asesor continúe desde su último mensaje.',
-            );
-        } catch (handoffError) {
-          console.error(
-            `[ChatPro][reply-failover] No se pudo transferir la sesión ${session.id}:`,
-            handoffError,
-          );
-          return;
-        }
-
-        /*
-         * Si WhatsApp ya recibió la respuesta original pero falló
-         * únicamente el guardado posterior, no enviamos un segundo
-         * mensaje al cliente. La conversación sí queda en waiting para
-         * que un asesor revise la inconsistencia.
-         */
-        if (replySentToCustomer) {
-          return;
-        }
-
+        this.conversationMemoryService.reportAiIncident(profile.id, session.id, processingError);
+        // Meta may have accepted a send even when the connection timed out.
+        if (sendStarted || !this.isCurrentInboundMessage(
+          `${input.incomingPhoneNumberId}:${input.phone}`, input.incomingMessageId,
+        )) return;
+        const handoffReply = unavailable;
         try {
           const sentAiMessage16 = await this.whatsappMessagingService.sendText(
             profile.id,
@@ -3529,15 +3479,12 @@ export class WhatsappWebhookController {
             session.id,
           );
         } catch (notifyError) {
-          console.error(
-            `[ChatPro][reply-failover] La sesión ${session.id} quedó transferida, pero no se pudo enviar o guardar el aviso al cliente:`,
-            notifyError,
-          );
+          console.error('[MW1][delivery-failure]', failureStatus(notifyError));
         }
       }
       console.log(`Procesamiento de texto completado para ${input.phone}`);
     } catch (error) {
-      console.error('No se pudo procesar la conversación:', error);
+      console.error('[MW1][conversation]', failureStatus(error));
 
       await this.handoffUnhandledInboundFailure({
         incomingPhoneNumberId: input.incomingPhoneNumberId,
@@ -3946,6 +3893,15 @@ export class WhatsappWebhookController {
       return returnHandoff;
     }
 
+    const intent = this.normalizeText(text);
+    if (/^(hola+|buenas|buenos dias|buenas tardes|buenas noches)$/.test(intent)) {
+      return '¡Hola! 😊 ¿En qué te puedo ayudar?';
+    }
+    if (/^(muchas )?gracias$/.test(intent)) return '¡Con gusto! 😊';
+    if (/^(?:hola )?(?:(?:quiero|necesito) )?(?:hablar con |pasame (?:con )?|comunicarme con )?(?:un |una )?asesora?(?: por favor)?$/.test(intent)) {
+      return this.requestCustomerServiceHuman(session, 'Solicitud explícita de asesor.', 'Continuar desde el último mensaje.');
+    }
+
     const cartHelp = session.context.cart_recovery_assistance &&
       typeof session.context.cart_recovery_assistance === 'object' &&
       !Array.isArray(session.context.cart_recovery_assistance)
@@ -4328,10 +4284,9 @@ export class WhatsappWebhookController {
     }
 
     try {
-      const client = new OpenAI({ apiKey });
+      const client = new OpenAI({ apiKey, ...responseOptions });
       const model =
-        process.env.OPENAI_MODEL?.trim() ||
-        'gpt-5-mini';
+        responseModel();
       const response = await client.responses.create({
         model,
         instructions: [
@@ -4483,6 +4438,7 @@ export class WhatsappWebhookController {
       const normalizedText = this.normalizeText(originalText);
 
       const asksAboutExistingOrder =
+        /\b(en que estado esta|como va mi pedido|ya lo enviaron)\b/.test(normalizedText) ||
         /\bmi (pedido|compra)\b/.test(normalizedText) ||
         /\b(rastrear|rastreo|seguimiento|guia)\b/.test(normalizedText) ||
         /\bdonde esta mi pedido\b/.test(normalizedText) ||
@@ -4833,12 +4789,9 @@ export class WhatsappWebhookController {
         session.companyId,
         lookupIdentifiers,
       ) as Record<string, any>;
-    } catch {
-      return this.requestCustomerServiceHuman(
-        session,
-        'Error técnico al revalidar pedido confirmado.',
-        `No fue posible revalidar de forma segura el pedido ${orderName || 'anterior'}.`,
-      );
+    } catch (error) {
+      this.conversationMemoryService.reportAiIncident(session.companyId, session.id, error);
+      return unavailable;
     }
 
     const order =
@@ -4940,10 +4893,9 @@ export class WhatsappWebhookController {
     }
 
     try {
-      const client = new OpenAI({ apiKey });
+      const client = new OpenAI({ apiKey, ...responseOptions });
       const model =
-        process.env.OPENAI_MODEL?.trim() ||
-        'gpt-5-mini';
+        responseModel();
 
       const response = await client.responses.create({
         model,
@@ -5052,12 +5004,9 @@ export class WhatsappWebhookController {
         session.companyId,
         lookupInput,
       ) as Record<string, any>;
-    } catch {
-      return this.requestCustomerServiceHuman(
-        session,
-        'Error técnico al consultar pedido.',
-        `Falló la consulta segura de pedido. Datos disponibles: pedido=${lookupIdentifiers.orderReference || '-'}, email=${lookupIdentifiers.email || '-'}, phone=${lookupIdentifiers.phone || '-'}.`,
-      );
+    } catch (error) {
+      this.conversationMemoryService.reportAiIncident(session.companyId, session.id, error);
+      return unavailable;
     }
 
     const nextContext = {

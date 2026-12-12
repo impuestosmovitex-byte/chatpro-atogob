@@ -25,6 +25,24 @@ function harness(lookupResult: Record<string, unknown>) {
 const order = { id: 'gid://shopify/Order/1001', name: '#45999' };
 
 describe('WhatsApp order lookup continuity and privacy', () => {
+  it('greets twice without changing context, rechecks current order and honors explicit handoff', async () => {
+    const h = harness({ ok: true, found: true, orders: [order] });
+    h.controller.chatAgentService = { routeReturnInquiryToHuman: async () => null };
+    h.controller.conversationMemoryService.listActiveServiceAreas = async () => [];
+    const session = makeSession({ validated_order_lookup: { order_id: order.id, order_name: order.name,
+      identifiers: { orderReference: '45999', phone: '573001234567' } } });
+    const reply = (text: string) => h.controller.resolveReply({ id: session.companyId }, session, text);
+    expect(await reply('Hola')).toContain('Hola');
+    expect(await reply('¡Hola!')).toContain('Hola');
+    expect(await reply('Gracias')).toContain('gusto');
+    expect(h.updateSession).not.toHaveBeenCalled();
+    expect(await reply('¿En qué estado está?')).toContain('confirmado');
+    expect(h.lookup).toHaveBeenCalledTimes(1);
+    expect(h.requestHuman).not.toHaveBeenCalled();
+    await reply('Quiero hablar con un asesor');
+    expect(h.requestHuman).toHaveBeenCalledTimes(1);
+  });
+
   it('reuses the WhatsApp number when the client supplies an order reference', async () => {
     const h = harness({ ok: true, found: true, orders: [order] });
     const reply = await h.controller.resolveOrderLookup(
@@ -284,6 +302,19 @@ describe('MW1 automatic payment template must transfer to advisor, never create 
     webhook.isCurrentInboundMessage = jest.fn(() => true);
     return { webhook, session, sendText, handoff, ai, saveMessage, templateButton };
   }
+
+  it.each(['provider', 'delivery', 'storage'])('never replays a send or transfers on %s failure', async phase => {
+    const h = fixture('', false);
+    h.webhook.conversationMemoryService.reportAiIncident = jest.fn();
+    if (phase !== 'provider') h.webhook.resolveReply = async () => 'OK';
+    if (phase === 'delivery') h.sendText.mockRejectedValueOnce(Error('timeout'));
+    if (phase === 'storage') h.saveMessage.mockResolvedValueOnce('saved').mockRejectedValueOnce(Error('storage'));
+    await h.webhook.processIncomingText({ incomingPhoneNumberId: 'test', phone: 'test', text: 'Hola',
+      incomingMessageId: 'test', suppressReply: false });
+    expect(h.sendText).toHaveBeenCalledTimes(1);
+    expect(h.handoff).not.toHaveBeenCalled();
+    expect(h.webhook.conversationMemoryService.reportAiIncident).toHaveBeenCalledTimes(1);
+  });
 
   it.each(['request_human_agent', 'continue_payment'])(
     'button "Completar pago" with action %s hands off without invoking IA',

@@ -1,3 +1,4 @@
+import { responseModel, responseOptions } from './ai-runtime';
 import { Injectable } from '@nestjs/common';
 import OpenAI from 'openai';
 import { ShopifyService } from './shopify.service';
@@ -391,12 +392,12 @@ export class AiService {
       throw new Error('Falta la variable OPENAI_API_KEY en Railway.');
     }
 
-    this.client = new OpenAI({ apiKey });
+    this.client = new OpenAI({ apiKey, ...responseOptions });
 
     return this.client;
   }
 
   private getModel(): string {
-    return process.env.OPENAI_MODEL?.trim() || 'gpt-5-mini';
+    return responseModel();
   }
 }

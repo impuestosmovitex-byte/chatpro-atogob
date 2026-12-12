@@ -1,3 +1,4 @@
+import { responseModel, responseOptions, failureStatus } from './ai-runtime';
 import { CartService, type CartLine } from './cart.service';
 import { CustomerOrderService } from './customer-order.service';
 import { CompanyCommerceService } from './company-commerce.service';
@@ -894,7 +895,7 @@ export class ChatAgentService {
         'El ciclo de herramientas alcanzó el límite seguro de diez rondas.',
       );
     } catch (error) {
-      console.error('Falló el motor principal de OpenAI:', error);
+      console.error('[MW1][agent]', failureStatus(error));
 
       return this.handleTechnicalFailure(
         activeSession.id,
@@ -7396,7 +7397,7 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
         `${reason} La recuperación final también quedó vacía o insegura.`,
       );
     } catch (error) {
-      console.error('No se pudo recuperar la respuesta final de OpenAI:', error);
+      console.error('[MW1][final]', failureStatus(error));
 
       return this.handleTechnicalFailure(
         session.id,
@@ -7425,27 +7426,13 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
         : 0;
     const nextCount = previousCount + 1;
 
-    if (nextCount >= 2) {
-      const updated =
-        await this.agentSessionRuntimeService.requestHumanAttention(
-          session.id,
-          {
-            reason:
-              'El motor automático no logró completar la atención después de dos intentos.',
-            summary:
-              'Continúa desde el último mensaje del cliente. Conserva el carrito, los datos ya informados y el objetivo pendiente.',
-          },
-        );
-
-      return this.humanAttentionMessage(updated);
-    }
-
+    this.conversationMemoryService.reportAiIncident(session.companyId, session.id, reason);
     await this.agentSessionRuntimeService.updateSession(session.id, {
       context: {
         ...session.context,
         technical_failure_state: {
           count: nextCount,
-          reason: reason.trim().slice(0, 500),
+          reason: 'ai_unavailable',
           failed_at: new Date().toISOString(),
         },
       },
@@ -7620,12 +7607,12 @@ private findClosingBrace(
       throw new Error('Falta OPENAI_API_KEY en Railway.');
     }
 
-    this.client = new OpenAI({ apiKey });
+    this.client = new OpenAI({ apiKey, ...responseOptions });
 
     return this.client;
   }
 
   private getModel(): string {
-    return process.env.OPENAI_MODEL?.trim() || 'gpt-5-mini';
+    return responseModel();
   }
 }

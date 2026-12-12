@@ -1,3 +1,4 @@
+import { responseModel, responseOptions } from './ai-runtime';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import OpenAI from 'openai';
@@ -951,12 +952,12 @@ export class CartRecoveryService {
       throw new Error('Falta OPENAI_API_KEY en Railway.');
     }
 
-    this.client = new OpenAI({ apiKey });
+    this.client = new OpenAI({ apiKey, ...responseOptions });
 
     return this.client;
   }
 
   private getModel(): string {
-    return process.env.OPENAI_MODEL?.trim() || 'gpt-5-mini';
+    return responseModel();
   }
 }
