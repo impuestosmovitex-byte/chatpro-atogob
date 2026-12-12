@@ -1,3 +1,4 @@
+import { responseModel, responseOptions } from './ai-runtime';
 import OpenAI from 'openai';
 import {
   BadRequestException,
@@ -546,14 +547,14 @@ export class LeadRegistryController {
     if (!apiKey) return null;
 
     if (!this.openAiClient) {
-      this.openAiClient = new OpenAI({ apiKey });
+      this.openAiClient = new OpenAI({ apiKey, ...responseOptions });
     }
 
     return this.openAiClient;
   }
 
   private getOpenAiModel(): string {
-    return process.env.OPENAI_MODEL?.trim() || 'gpt-5-mini';
+    return responseModel();
   }
 
   private parseAiStatus(

@@ -1,3 +1,4 @@
+import { responseModel, responseOptions } from './ai-runtime';
 import { isInstagramNativeOutgoingEcho } from './social-inbox-rules';
 import { Injectable } from '@nestjs/common';
 import { createHash } from 'crypto';
@@ -825,7 +826,7 @@ export class MetaSocialBatchMessageService {
     }
 
     const response = await this.getOpenAiClient().responses.create({
-      model: process.env.OPENAI_MODEL?.trim() || 'gpt-5-mini',
+      model: responseModel(),
       instructions: [
         'Eres el analizador visual omnicanal de una plataforma comercial multiempresa.',
         'Tu análisis nunca está atado a una empresa fija.',
@@ -1170,7 +1171,7 @@ export class MetaSocialBatchMessageService {
       throw new Error('Falta OPENAI_API_KEY en Railway.');
     }
 
-    this.openAiClient = new OpenAI({ apiKey });
+    this.openAiClient = new OpenAI({ apiKey, ...responseOptions });
     return this.openAiClient;
   }
 

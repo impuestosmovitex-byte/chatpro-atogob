@@ -1,3 +1,4 @@
+import { responseModel, responseOptions, failureStatus } from './ai-runtime';
 import { CartService, type CartLine } from './cart.service';
 import { CustomerOrderService } from './customer-order.service';
 import { CompanyCommerceService } from './company-commerce.service';
@@ -565,7 +566,7 @@ export class ChatAgentService {
         return this.rememberConversationCategory(session, 'sales');
       }
     } catch (error) {
-      console.error('[ChatPro][checkout] No se pudo recuperar el área comercial:', error);
+      console.error('[ChatPro][checkout] No se pudo recuperar el área comercial:', failureStatus(error));
     }
     return session;
   }
@@ -894,7 +895,7 @@ export class ChatAgentService {
         'El ciclo de herramientas alcanzó el límite seguro de diez rondas.',
       );
     } catch (error) {
-      console.error('Falló el motor principal de OpenAI:', error);
+      console.error('[MW1][agent]', failureStatus(error));
 
       return this.handleTechnicalFailure(
         activeSession.id,
@@ -1473,7 +1474,7 @@ export class ChatAgentService {
         } catch (error) {
           console.error(
             '[ChatPro][visual-match] no se pudo comparar un lote de imágenes:',
-            error,
+            failureStatus(error),
           );
         }
       }
@@ -2324,7 +2325,7 @@ export class ChatAgentService {
     } catch (error) {
       console.error(
         '[ChatPro][shipping] No se pudo resolver la tarifa configurada:',
-        error,
+        failureStatus(error),
       );
 
       this.clearResolvedShipping(saleContext);
@@ -2740,7 +2741,7 @@ export class ChatAgentService {
     } catch (error) {
       console.error(
         '[ChatPro][shipping] No se pudo recalcular el envío después de cambiar el carrito:',
-        error,
+        failureStatus(error),
       );
     }
   }
@@ -2937,7 +2938,7 @@ export class ChatAgentService {
         return parsed.explicit_request;
       }
     } catch (error) {
-      console.warn('[ChatPro][policy] No se pudo clasificar la intención económica:', error);
+      console.warn('[ChatPro][policy] No se pudo clasificar la intención económica:', failureStatus(error));
     }
 
     // On a classifier failure, keep an explicit and narrow safety fallback.
@@ -2960,7 +2961,7 @@ export class ChatAgentService {
         ? this.humanAttentionMessage(updated)
         : 'Tu solicitud requiere revisión humana, pero todavía no se ha confirmado la transferencia.';
     } catch (error) {
-      console.error('[ChatPro][policy] No se pudo realizar la transferencia:', error);
+      console.error('[ChatPro][policy] No se pudo realizar la transferencia:', failureStatus(error));
       return 'Este caso requiere revisión de un asesor. Por favor, comunícate con nuestro equipo de atención.';
     }
   }
@@ -3065,7 +3066,7 @@ export class ChatAgentService {
         ? message
         : `${message.trim()}\n\n🎉 ¡Felicitaciones! Tu envío ahora es gratis.`;
     } catch (error) {
-      console.warn('[ChatPro][shipping] No se pudo completar el aviso de envío gratis:', error);
+      console.warn('[ChatPro][shipping] No se pudo completar el aviso de envío gratis:', failureStatus(error));
       return message;
     }
   }
@@ -3147,7 +3148,7 @@ export class ChatAgentService {
         }
       }
     } catch (error) {
-      console.error('[ChatPro][checkout-loop] No fue posible finalizar el carrito:', error);
+      console.error('[ChatPro][checkout-loop] No fue posible finalizar el carrito:', failureStatus(error));
     }
 
     try {
@@ -3164,7 +3165,7 @@ export class ChatAgentService {
         return 'Perdona la demora. Voy a comunicarte con un asesor para finalizar tu compra sin pedirte los mismos datos otra vez.';
       }
     } catch (error) {
-      console.error('[ChatPro][checkout-loop] Falló la transferencia:', error);
+      console.error('[ChatPro][checkout-loop] Falló la transferencia:', failureStatus(error));
     }
     return 'No pude completar el enlace correctamente. Un asesor debe ayudarte a revisar el carrito; no quiero enviarte uno incompleto.';
   }
@@ -3290,7 +3291,7 @@ export class ChatAgentService {
     } catch (error) {
       console.error(
         '[ChatPro][human-output] No se pudo aplicar la protección de lenguaje humano:',
-        error,
+        failureStatus(error),
       );
 
       return clean;
@@ -4385,7 +4386,7 @@ export class ChatAgentService {
       );
       return this.humanAttentionMessage(handoff);
     } catch (error) {
-      console.error('[ChatPro][scope] no se pudo transferir el caso:', error);
+      console.error('[ChatPro][scope] no se pudo transferir el caso:', failureStatus(error));
       return 'Puedo ayudarte únicamente con temas de ' + profile.name +
         '. Si necesitas otra atención, por favor comunícate con nuestro equipo.';
     }
@@ -4464,7 +4465,7 @@ export class ChatAgentService {
       return parsed.scope === 'outside' ? 'outside' : 'business';
     } catch (error) {
       // Never take down customer support due to an auxiliary classifier.
-      console.warn('[ChatPro][scope] clasificación no disponible:', error);
+      console.warn('[ChatPro][scope] clasificación no disponible:', failureStatus(error));
       return 'business';
     }
   }
@@ -7396,7 +7397,7 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
         `${reason} La recuperación final también quedó vacía o insegura.`,
       );
     } catch (error) {
-      console.error('No se pudo recuperar la respuesta final de OpenAI:', error);
+      console.error('[MW1][final]', failureStatus(error));
 
       return this.handleTechnicalFailure(
         session.id,
@@ -7425,27 +7426,13 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
         : 0;
     const nextCount = previousCount + 1;
 
-    if (nextCount >= 2) {
-      const updated =
-        await this.agentSessionRuntimeService.requestHumanAttention(
-          session.id,
-          {
-            reason:
-              'El motor automático no logró completar la atención después de dos intentos.',
-            summary:
-              'Continúa desde el último mensaje del cliente. Conserva el carrito, los datos ya informados y el objetivo pendiente.',
-          },
-        );
-
-      return this.humanAttentionMessage(updated);
-    }
-
+    this.conversationMemoryService.reportAiIncident(session.companyId, session.id, reason);
     await this.agentSessionRuntimeService.updateSession(session.id, {
       context: {
         ...session.context,
         technical_failure_state: {
           count: nextCount,
-          reason: reason.trim().slice(0, 500),
+          reason: 'ai_unavailable',
           failed_at: new Date().toISOString(),
         },
       },
@@ -7620,12 +7607,12 @@ private findClosingBrace(
       throw new Error('Falta OPENAI_API_KEY en Railway.');
     }
 
-    this.client = new OpenAI({ apiKey });
+    this.client = new OpenAI({ apiKey, ...responseOptions });
 
     return this.client;
   }
 
   private getModel(): string {
-    return process.env.OPENAI_MODEL?.trim() || 'gpt-5-mini';
+    return responseModel();
   }
 }

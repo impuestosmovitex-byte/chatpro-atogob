@@ -143,6 +143,22 @@ export class PushNotificationService {
     }
   }
 
+  async notifyAiIncident(companyId: string) {
+    const db = this.supabaseService.getClient();
+    const roles = await db.from("app_roles").select("id").in("key", ["admin", "owner"]);
+    if (roles.error) throw roles.error;
+    const members = await db.from("company_memberships").select("user_id")
+      .eq("company_id", companyId).eq("active", true)
+      .in("role_id", (roles.data ?? []).map(role => role.id));
+    if (members.error) throw members.error;
+    await Promise.all((members.data ?? []).map(member => this.sendToUser(companyId, member.user_id, {
+      title: "MW1 · Incidencia técnica",
+      body: "No se completó una respuesta automática. Revisa la bandeja y los registros.",
+      url: "/",
+      tag: "mw1-ai-" + companyId,
+    })));
+  }
+
   async sendTest(companyId: string, userId: string) {
     await this.assertActiveMembership(companyId, userId);
 
