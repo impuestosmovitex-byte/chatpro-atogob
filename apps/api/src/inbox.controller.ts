@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   ForbiddenException,
+  HttpException,
   Get,
   Headers,
   HttpCode,
@@ -24,6 +25,7 @@ import {
 } from './conversation-memory.service';
 import { SupabaseService } from './supabase.service';
 import { WhatsappMessagingService } from './whatsapp-messaging.service';
+import { describeAdvisorWhatsappSendFailure } from './whatsapp-send-error.util';
 import { MetaSocialInboxService } from './meta-social-inbox.service';
 import { MetaSocialMessagingService } from './meta-social-messaging.service';
 import {
@@ -2188,13 +2190,29 @@ export class InboxController {
       };
     }
 
-    const sent =
-      await this.whatsappMessagingService.sendText(
+    // A rejected Graph API POST has no provider message ID and must never be
+    // shown to the advisor as an accepted send. Preserve the original draft
+    // in the web composer and return a safe, actionable provider error.
+    let sent: Awaited<ReturnType<WhatsappMessagingService['sendText']>>;
+    try {
+      sent = await this.whatsappMessagingService.sendText(
         conversation.company.id,
         conversation.session.customerPhone,
         message,
         replyToProviderMessageId || null,
       );
+    } catch (error) {
+      const failure = describeAdvisorWhatsappSendFailure(error);
+      if (!failure) throw error;
+      console.error('[MW1][advisor-send] Meta rejected the WhatsApp message', {
+        code: failure.code,
+        traceId: failure.traceId,
+      });
+      throw new HttpException(
+        { ok: false, error: failure.message, providerCode: failure.code },
+        failure.httpStatus,
+      );
+    }
 
     await this.conversationMemoryService.saveMessage({
       companyId: conversation.company.id,
