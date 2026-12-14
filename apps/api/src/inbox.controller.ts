@@ -1957,13 +1957,29 @@ export class InboxController {
     }
 
     const prepared = this.prepareManualTemplate(template.components, variables);
-    const sent = await this.whatsappMessagingService.sendTemplateComponents(
-      conversation.company.id,
-      conversation.session.customerPhone,
-      templateName,
-      language,
-      prepared.components,
-    );
+    // The template can be APPROVED yet Meta may reject an individual send.
+    // Surface the real rejection category instead of a generic HTTP 500.
+    let sent: Awaited<ReturnType<WhatsappMessagingService['sendTemplateComponents']>>;
+    try {
+      sent = await this.whatsappMessagingService.sendTemplateComponents(
+        conversation.company.id,
+        conversation.session.customerPhone,
+        templateName,
+        language,
+        prepared.components,
+      );
+    } catch (error) {
+      const failure = describeAdvisorWhatsappSendFailure(error);
+      if (!failure) throw error;
+      console.error('[MW1][advisor-template] Meta rejected the WhatsApp template', {
+        code: failure.code,
+        traceId: failure.traceId,
+      });
+      throw new HttpException(
+        { ok: false, error: failure.message, providerCode: failure.code },
+        failure.httpStatus,
+      );
+    }
 
     const historyMessage = [
       `Plantilla enviada: ${templateName}`,
