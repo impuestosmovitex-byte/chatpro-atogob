@@ -1,4 +1,5 @@
 import { canArchiveAnsweredHumanChat } from './social-inbox-rules';
+import { markAdvisorToAdvisorTransfer } from './advisor-transfer-preservation';
 import { Injectable } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { SupabaseService } from './supabase.service';
@@ -574,6 +575,7 @@ export class MetaSocialInboxService {
       userId: string;
       fullName: string;
     },
+    options: { advisorToAdvisorTransfer?: boolean } = {},
   ) {
     const userId = advisor.userId.trim();
     const fullName = advisor.fullName.trim();
@@ -583,6 +585,25 @@ export class MetaSocialInboxService {
     }
 
     const now = new Date().toISOString();
+    let transferContext: Record<string, unknown> | null = null;
+    if (options.advisorToAdvisorTransfer) {
+      const { data: oldSession, error: readError } = await this.supabaseService
+        .getClient()
+        .from('social_conversation_sessions')
+        .select('context, assigned_to_user_id, attention_status')
+        .eq('id', sessionId)
+        .eq('company_id', company.id)
+        .single();
+      if (readError || oldSession?.attention_status !== 'human') {
+        throw new Error('No se pudo comprobar la conversación social antes de transferir.');
+      }
+      transferContext = markAdvisorToAdvisorTransfer(
+        oldSession.context,
+        oldSession.assigned_to_user_id ?? '',
+        userId,
+        now,
+      );
+    }
 
     const { error } = await this.supabaseService
       .getClient()
@@ -593,6 +614,7 @@ export class MetaSocialInboxService {
         assigned_to_name: fullName,
         taken_at: now,
         closed_at: null,
+        ...(transferContext ? { context: transferContext } : {}),
         updated_at: now,
       })
       .eq('id', sessionId)
