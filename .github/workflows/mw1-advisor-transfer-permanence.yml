@@ -1,0 +1,34 @@
+name: MW1 advisor transfer permanence
+on:
+  pull_request:
+    branches:
+      - fix/mw1-global-visual-components-inbox-speed-20261202
+    paths:
+      - 'apps/api/src/advisor-transfer-preservation.ts'
+      - 'apps/api/src/advisor-transfer-preservation.spec.ts'
+      - 'apps/api/src/conversation-memory.service.ts'
+      - 'apps/api/src/meta-social-inbox.service.ts'
+      - 'apps/api/src/inbox.controller.ts'
+      - '.github/workflows/mw1-advisor-transfer-permanence.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+      - name: Install
+        working-directory: apps/api
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Safety tests
+        working-directory: apps/api
+        run: npm test -- --runInBand advisor-transfer-preservation.spec.ts
+      - name: Compile full API
+        working-directory: apps/api
+        run: npm run build
