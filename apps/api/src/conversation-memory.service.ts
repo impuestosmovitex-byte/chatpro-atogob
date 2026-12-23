@@ -5,6 +5,7 @@ import {
 } from './handoff-notices';
 import OpenAI from 'openai';
 import { qualifiesForStaleAiReview, pickStaleReviewAction, type StaleReviewDecision } from './stale-human-ai-rules';
+import { isProtectedAdvisorTransfer, markAdvisorToAdvisorTransfer } from './advisor-transfer-preservation';
 import { canArchiveAnsweredHumanChat } from './social-inbox-rules';
 import { Injectable } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
@@ -1554,6 +1555,7 @@ export class ConversationMemoryService {
   async takeConversation(
     sessionId: string,
     advisor: { userId: string; fullName: string },
+    options: { advisorToAdvisorTransfer?: boolean } = {},
   ): Promise<ConversationSession> {
     const userId = advisor.userId.trim();
     const name = advisor.fullName.trim();
@@ -1572,12 +1574,21 @@ export class ConversationMemoryService {
       advisorName: name,
     });
 
+    const transferContext = options.advisorToAdvisorTransfer
+      ? markAdvisorToAdvisorTransfer(
+          session.context,
+          session.assignedToUserId ?? '',
+          userId,
+          now,
+        )
+      : null;
     return this.updateAttention(sessionId, {
       attention_status: 'human',
       assigned_to_user_id: userId,
       assigned_to_name: name,
       taken_at: now,
       closed_at: null,
+      ...(transferContext ? { context: transferContext } : {}),
     });
   }
 
@@ -1759,7 +1770,7 @@ export class ConversationMemoryService {
       for (const channel of channels) {
         const { data: rows, error } = await client
           .from(channel.sessions)
-          .select('id, company_id, last_message_at')
+          .select('id, company_id, last_message_at, context, assigned_to_user_id')
           .eq('attention_status', 'human')
           .lte('last_message_at', cutoff)
           .order('last_message_at', { ascending: true })
@@ -1772,7 +1783,25 @@ export class ConversationMemoryService {
 
         for (const row of rows ?? []) {
           if (!row?.id || !row.company_id || !row.last_message_at) continue;
+          // A manual advisor transfer must never be undone by the timer.
+          if (isProtectedAdvisorTransfer(row.context)) continue;
           try {
+            // Preserve pre-existing transfers created before the context marker.
+            if (channel.channel === 'whatsapp') {
+              const { data: assignments, error: assignmentsError } = await client
+                .from('conversation_events')
+                .select('advisor_user_id')
+                .eq('company_id', row.company_id)
+                .eq('session_id', row.id)
+                .eq('event_type', 'human_handoff_assigned')
+                .order('created_at', { ascending: false })
+                .limit(100);
+              if (assignmentsError) throw assignmentsError;
+              const assignedPeople = new Set(
+                (assignments ?? []).map((event) => event.advisor_user_id).filter(Boolean),
+              );
+              if (assignedPeople.size > 1) continue;
+            }
             const { data: messages, error: messageError } = await client
               .from(channel.messages)
               .select('author_type, message, created_at')
@@ -1823,6 +1852,7 @@ export class ConversationMemoryService {
               .eq('id', row.id)
               .eq('company_id', row.company_id)
               .eq('attention_status', 'human')
+              .eq('assigned_to_user_id', row.assigned_to_user_id)
               .eq('last_message_at', row.last_message_at)
               .select('id');
 
