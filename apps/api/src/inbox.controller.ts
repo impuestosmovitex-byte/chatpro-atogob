@@ -703,6 +703,7 @@ export class InboxController {
             userId: socialTarget.userId,
             fullName: socialTarget.fullName,
           },
+          { advisorToAdvisorTransfer: true },
         );
 
       return {
@@ -768,6 +769,7 @@ export class InboxController {
         userId: target.userId,
         fullName: target.fullName,
       },
+      { advisorToAdvisorTransfer: true },
     );
 
     return {
