@@ -23,6 +23,7 @@ import {
   type InboxSessionSummary,
 } from './conversation-memory.service';
 import { SupabaseService } from './supabase.service';
+import { loadLastCustomerMessageTimes } from './inbox-last-customer-message';
 import { WhatsappMessagingService } from './whatsapp-messaging.service';
 import { MetaSocialInboxService } from './meta-social-inbox.service';
 import { MetaSocialMessagingService } from './meta-social-messaging.service';
@@ -164,17 +165,30 @@ export class InboxController {
           session.takeAvailable === true,
       );
 
+    // This is a queue of unassigned WAITING chats, not unread counters on
+    // already-taken or transferred conversations.
+    const waitingSessions=sessions.filter(
+      session=>session.attentionStatus==='waiting' && !session.assignedToUserId,
+    );
+    let lastCustomerTimes=new Map<string,string>();
+    try{
+      lastCustomerTimes=await loadLastCustomerMessageTimes(
+        this.supabaseService.getClient(),profile.id,sessions,
+      );
+    }catch(err){
+      // Never block access to the inbox because an optional timer failed.
+      console.warn('[MW1][inbox] No fue posible calcular ventanas de respuesta:',err);
+    }
     return {
       ok: true,
       ...payload,
-      pendingTotal:
-        payload.pendingTotal +
-        socialSessions.reduce(
-          (total, session) =>
-            total + Math.max(0, session.pendingCount),
-          0,
-        ),
-      sessions,
+      pendingTotal:waitingSessions.length,
+      sessions:sessions.map(session=>({
+        ...session,
+        // Null means unknown. Never substitute lastMessageAt, as business
+        // outbound messages do not restart the standard Meta window.
+        lastCustomerMessageAt:lastCustomerTimes.get(session.id)??null,
+      })),
     };
   }
 
@@ -309,10 +323,19 @@ export class InboxController {
     };
 
     if (this.canView(actor, conversation.session)) {
+      let lastCustomerMessageAt:string|null=null;
+      try{
+        const times=await loadLastCustomerMessageTimes(
+          this.supabaseService.getClient(),profile.id,[conversation.session],
+        );
+        lastCustomerMessageAt=times.get(conversation.session.id)??null;
+      }catch(err){
+        console.warn('[MW1][inbox] Ventana de respuesta no disponible:',err);
+      }
       return {
         ok: true,
         ...conversation,
-        session,
+        session:{...session,lastCustomerMessageAt},
         historyRestricted: false,
       };
     }
