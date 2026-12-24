@@ -100,6 +100,7 @@ export class AgentSessionRuntimeService {
 
     const session =
       this.toSocialSession(socialRow);
+    if (session.attentionStatus === 'human') return session;
 
     const now = new Date().toISOString();
 
@@ -164,7 +165,8 @@ export class AgentSessionRuntimeService {
         updated_at: now,
       })
       .eq('id', sessionId)
-      .eq('company_id', session.companyId);
+      .eq('company_id', session.companyId)
+      .neq('attention_status', 'human');
 
     if (error) {
       throw new Error(

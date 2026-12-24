@@ -836,6 +836,10 @@ export class ConversationMemoryService {
     handoff: { reason?: string; summary?: string } = {},
   ): Promise<ConversationSession> {
     const session = await this.getSessionById(sessionId);
+    if (session.attentionStatus === 'human') {
+      // A delayed AI handoff cannot remove a human who already took the chat.
+      return session;
+    }
     const selectedArea = this.readSelectedServiceArea(session.context);
     const area =
       selectedArea ??
@@ -899,7 +903,7 @@ export class ConversationMemoryService {
         assigned_to_name: null,
         taken_at: null,
         closed_at: null,
-      });
+      }, true);
     }
 
     const canRoute = await this.isHumanAttentionOpen(session.companyId);
@@ -912,7 +916,7 @@ export class ConversationMemoryService {
         assigned_to_name: null,
         taken_at: null,
         closed_at: null,
-      });
+      }, true);
     }
 
     const advisor = await this.findAvailableAdvisorForArea(
@@ -928,7 +932,7 @@ export class ConversationMemoryService {
         assigned_to_name: null,
         taken_at: null,
         closed_at: null,
-      });
+      }, true);
     }
 
     await this.saveHandoffStatus(sessionId, nextContext, 'assigned');
@@ -951,7 +955,7 @@ export class ConversationMemoryService {
       assigned_to_name: advisor.fullName,
       taken_at: new Date().toISOString(),
       closed_at: null,
-    });
+    }, true);
   }
 
   async assignWaitingSessionsToAdvisor(
@@ -1722,6 +1726,12 @@ export class ConversationMemoryService {
     session: ConversationSession,
     idleHours = 24,
   ): Promise<ConversationSession> {
+    // A returning customer reopens the messaging window, not the assignment.
+    // The assigned advisor remains responsible until an explicit transfer/close.
+    if (session.attentionStatus === 'human' &&
+        (session.assignedToUserId || session.assignedToName?.trim())) {
+      return session;
+    }
     if (
       !(await this.isHumanConversationInactive(
         session,
@@ -1744,9 +1754,9 @@ export class ConversationMemoryService {
   }
 
   /**
-   * 24h without a human reply: let AI assess the case against the company's
-   * instructions. No free-form proactive WhatsApp message is sent outside the
-   * customer service window. Missing AI/billing means visible human fallback.
+   * Review only orphaned human sessions. An assigned advisor retains the
+   * case after the 24h window; the inbox displays the expiry/plantilla alert.
+   * Never send a free-form proactive message outside the service window.
    */
   @Interval(10 * 60 * 1000)
   async reviewUnansweredHumanConversations(): Promise<void> {
@@ -1767,6 +1777,8 @@ export class ConversationMemoryService {
           .from(channel.sessions)
           .select('id, company_id, last_message_at')
           .eq('attention_status', 'human')
+          .is('assigned_to_user_id', null)
+          .is('assigned_to_name', null)
           .lte('last_message_at', cutoff)
           .order('last_message_at', { ascending: true })
           .limit(10);
@@ -1829,6 +1841,8 @@ export class ConversationMemoryService {
               .eq('id', row.id)
               .eq('company_id', row.company_id)
               .eq('attention_status', 'human')
+              .is('assigned_to_user_id', null)
+              .is('assigned_to_name', null)
               .eq('last_message_at', row.last_message_at)
               .select('id');
 
@@ -3861,19 +3875,22 @@ export class ConversationMemoryService {
   private async updateAttention(
     sessionId: string,
     changes: Record<string, unknown>,
+    preserveHuman = false,
   ): Promise<ConversationSession> {
     const now = new Date().toISOString();
 
-    const { data, error } = await this.supabaseService
+    let query = this.supabaseService
       .getClient()
       .from('conversation_sessions')
       .update({
         ...changes,
         updated_at: now,
       })
-      .eq('id', sessionId)
-      .select(SESSION_FIELDS)
-      .single();
+      .eq('id', sessionId);
+    if (preserveHuman) query = query.neq('attention_status', 'human');
+    const { data, error } = await query.select(SESSION_FIELDS).maybeSingle();
+
+    if (!error && !data && preserveHuman) return this.getSessionById(sessionId);
 
     if (error || !data) {
       throw new Error(
