@@ -64,6 +64,7 @@ type ConversationSession = {
   stage: string;
   context: Record<string, unknown>;
   lastMessageAt: string;
+  lastCustomerMessageAt?: string | null;
   pendingCount: number;
   pendingSince: string | null;
   attentionStatus: AttentionStatus;
@@ -414,6 +415,58 @@ function customerChannel(
   }
 
   return "whatsapp";
+}
+
+function matchesInboxFilter(
+  session: ConversationSession,
+  filter: "all" | AttentionStatus,
+  advisorUserId = "",
+) {
+  if (filter === "waiting") {
+    return session.attentionStatus === "waiting" &&
+      !session.assignedToUserId && !session.assignedToName?.trim();
+  }
+  if (filter === "human") {
+    return session.attentionStatus === "human" &&
+      (!advisorUserId || session.assignedToUserId === advisorUserId);
+  }
+  return filter === "all" || session.attentionStatus === filter;
+}
+
+function customerServiceWindow(
+  session: ConversationSession,
+  contact: Contact | null | undefined,
+  now: number,
+): { tone: "expired" | "expiring"; label: string; detail: string } | null {
+  if (session.attentionStatus === "closed" || session.restricted ||
+      session.context?.read_only_automation === true ||
+      session.context?.internal_test === true) return null;
+  const channel = customerChannel(session, contact);
+  if (channel === "manual" || !session.lastCustomerMessageAt) return null;
+  const lastInbound = Date.parse(session.lastCustomerMessageAt);
+  if (!Number.isFinite(lastInbound)) return null;
+
+  const remaining = lastInbound + 24 * 60 * 60 * 1000 - now;
+  if (remaining <= 0) {
+    return {
+      tone: "expired",
+      label: channel === "whatsapp" ? "Vencida · plantilla" : "Ventana vencida",
+      detail: channel === "whatsapp"
+        ? "Ventana de 24 h vencida. Para volver a escribir, usa una plantilla de WhatsApp aprobada."
+        : "Ventana de 24 h vencida. Revisa las opciones de respuesta permitidas por este canal.",
+    };
+  }
+  if (remaining > 3 * 60 * 60 * 1000) return null;
+
+  const minutes = Math.ceil(remaining / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  const time = hours ? `${hours} h${rest ? ` ${rest} min` : ""}` : `${minutes} min`;
+  return {
+    tone: "expiring",
+    label: `Vence en ${time}`,
+    detail: `Quedan ${time} para que venza la ventana de atención de 24 h. Responde antes de que cierre.`,
+  };
 }
 
 function customerChannelLabel(
@@ -1187,6 +1240,16 @@ export default function Home() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [sessions, setSessions] = useState<InboxSession[]>([]);
+  const [windowNow, setWindowNow] = useState(() => Date.now());
+  useEffect(() => {
+    const refreshClock = () => setWindowNow(Date.now());
+    const timer = window.setInterval(refreshClock, 30_000);
+    window.addEventListener("focus", refreshClock);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshClock);
+    };
+  }, []);
   const [hasMoreSessions, setHasMoreSessions] = useState(false);
   const [nextSessionsOffset, setNextSessionsOffset] = useState(0);
   const [loadingMoreSessions, setLoadingMoreSessions] = useState(false);
@@ -1567,9 +1630,11 @@ export default function Home() {
   ) {
     const append = options.append === true;
     const reset = options.reset === true;
-    const lightRefresh = options.lightRefresh === true;
+    // The waiting queue must reconcile removals on every refresh, including
+    // assignments made by other advisors. Only "all" keeps cached older rows.
+    const lightRefresh = options.lightRefresh === true && filter === "all";
 
-    const listRequestId = append ? 0 : ++listRequestRef.current;
+    const listRequestId = append ? listRequestRef.current : ++listRequestRef.current;
     const listController = append ? null : new AbortController();
 
     if (!append && listController) {
@@ -1617,7 +1682,7 @@ export default function Home() {
       });
       const data = (await readJson(response)) as ApiList;
 
-      if (!append && listRequestId !== listRequestRef.current) {
+      if (listRequestId !== listRequestRef.current) {
         return;
       }
 
@@ -1625,7 +1690,9 @@ export default function Home() {
         throw new Error(data.error || "No se pudo cargar la bandeja.");
       }
 
-      const incoming = data.sessions ?? [];
+      const incoming = (data.sessions ?? []).filter((session) =>
+        matchesInboxFilter(session, filter, advisorFilter),
+      );
 
       if (append) {
         setSessions((current) => {
@@ -1696,7 +1763,7 @@ export default function Home() {
         return;
       }
 
-      if (!append && listRequestId !== listRequestRef.current) {
+      if (listRequestId !== listRequestRef.current) {
         return;
       }
 
@@ -2476,7 +2543,7 @@ export default function Home() {
         setSessions((current) =>
           current.map((item) =>
             item.id === sessionId ? { ...item, ...confirmed } : item,
-          ),
+          ).filter((item) => matchesInboxFilter(item, filter, advisorFilter)),
         );
         void loadList(false);
       } else {
@@ -2571,6 +2638,7 @@ export default function Home() {
 
   async function confirmTransfer() {
     if (!selected || !transferTargetUserId) return;
+    const sessionId = selected.session.id;
 
     const target = transferTargets.find(
       (item) => item.userId === transferTargetUserId,
@@ -2585,7 +2653,7 @@ export default function Home() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          sessionId: selected.session.id,
+          sessionId,
           action: "transfer",
           targetUserId: transferTargetUserId,
         }),
@@ -2594,6 +2662,7 @@ export default function Home() {
         ok?: boolean;
         error?: string;
         message?: string;
+        session?: ConversationSession;
       };
 
       if (!response.ok || !data.ok) {
@@ -2607,7 +2676,15 @@ export default function Home() {
       setTransferOpen(false);
       setTransferTargets([]);
       setTransferTargetUserId("");
-      setSelected(null);
+      setSessions((current) => current.map((item) => item.id === sessionId
+        ? { ...item, ...data.session, attentionStatus: "human" as const,
+            assignedToUserId: data.session?.assignedToUserId ?? transferTargetUserId,
+            assignedToName: data.session?.assignedToName ?? target?.fullName ?? item.assignedToName }
+        : item).filter((item) => matchesInboxFilter(item, filter, advisorFilter)));
+      if (activeSessionIdRef.current === sessionId) {
+        activeSessionIdRef.current = "";
+        setSelected((current) => current?.session.id === sessionId ? null : current);
+      }
       await loadList(false);
       setActionMessage(
         `Conversación transferida a ${target?.fullName ?? "otro asesor"}.`,
@@ -4314,13 +4391,11 @@ export default function Home() {
     );
   }, [availableChannels]);
 
-  const visibleSessions =
-    categoryFilter === 'all'
-      ? sessions
-      : sessions.filter(
-          (session) =>
-            conversationCategory(session) === categoryFilter,
-        );
+  // The selected tab is authoritative even while its network refresh is in flight.
+  const visibleSessions = sessions.filter((session) =>
+    matchesInboxFilter(session, filter, advisorFilter) &&
+    (categoryFilter === "all" || conversationCategory(session) === categoryFilter),
+  );
 
   const channelSessions = visibleSessions.filter(
     (session) =>
@@ -4347,6 +4422,9 @@ export default function Home() {
     !unreadOnly &&
     !mobileSearch.trim();
 
+  const selectedWindow = selected
+    ? customerServiceWindow(selected.session, selected.contact, windowNow)
+    : null;
   const selectedStatus = selected?.session.attentionStatus;
   const readOnlyAutomation =
     selected?.session.context?.read_only_automation === true;
@@ -4890,6 +4968,7 @@ export default function Home() {
                   session.contact,
                 );
 
+                const serviceWindow = customerServiceWindow(session, session.contact, windowNow);
                 const assignmentLabel =
                   session.context?.read_only_automation === true
                     ? "Solo historial de automatizaciones"
@@ -4919,7 +4998,7 @@ export default function Home() {
                           : ""
                     } ${session.pendingCount > 0 ? "has-pending" : ""} ${
                       session.restricted ? "restricted-search-result" : ""
-                    }`}
+                    } ${serviceWindow ? `service-window-${serviceWindow.tone}` : ""}`}
                     onClick={() => {
                       if (session.restricted) {
                         setActionMessage(
@@ -5002,6 +5081,12 @@ export default function Home() {
                           </span>
                         ) : null}
                       </span>
+                      {serviceWindow ? (
+                        <span className={`service-window-badge ${serviceWindow.tone}`}
+                          title={serviceWindow.detail}>
+                          {serviceWindow.label}
+                        </span>
+                      ) : null}
                     </span>
                   </button>
                 );
@@ -5307,6 +5392,13 @@ export default function Home() {
                     ) : null}
                   </div>
                 </header>
+
+                {selectedWindow ? (
+                  <div className={`service-window-banner ${selectedWindow.tone}`} role="status">
+                    <strong>{selectedWindow.label}</strong>
+                    <span>{selectedWindow.detail}</span>
+                  </div>
+                ) : null}
 
                 {(() => {
                   const handoff = readHandoff(selected.session.context);
@@ -5981,7 +6073,7 @@ export default function Home() {
                 <dl className="context-list">
                   <div>
                     <dt>Canal</dt>
-                    <dd>WhatsApp</dd>
+                    <dd>{customerChannelLabel(selected.session, selected.contact)}</dd>
                   </div>
                   <div>
                     <dt>Teléfono</dt>
