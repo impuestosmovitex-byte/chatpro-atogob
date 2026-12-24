@@ -3582,3 +3582,68 @@ h2 {
 }
 
 /* END CHATPRO-CUSTOMER-IDENTITY-V1 */
+
+/* MW1 response-window alerts: read-only reminders based on last CUSTOMER inbound.
+   Red means standard 24h window expired; some Meta-approved exceptions exist. */
+.chatpro-shell:has(.inbox-layout) .conversation-bottomline {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 5px 8px;
+}
+.response-window-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.response-window-pill.response-window-soon {
+  color: #874e08;
+  background: #fff5db;
+  border-color: #f6d18d;
+}
+.response-window-pill.response-window-expired {
+  color: #991b1b;
+  background: #fdf0f0;
+  border-color: #f2b5b5;
+}
+.response-window-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 10px 12px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.response-window-banner strong { font-weight: 850; }
+.response-window-banner > span { flex: 1 1 220px; }
+.response-window-banner.response-window-soon {
+  color: #784809;
+  background: #fffae8;
+  border-color: #f2ca74;
+}
+.response-window-banner.response-window-expired {
+  color: #8f2020;
+  background: #fff1f1;
+  border-color: #eab0b0;
+}
+.response-window-banner button {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 800;
+}
+@media (max-width: 760px) {
+  .response-window-pill { font-size: 10px; padding: 3px 7px; }
+  .response-window-banner { margin: 8px 10px; padding: 10px; }
+  .response-window-banner button { width: 100%; }
+}
