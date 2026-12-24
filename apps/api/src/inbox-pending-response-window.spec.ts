@@ -81,7 +81,11 @@ describe('24-hour standard response window from customer inbound ONLY',()=>{
     expect(formatResponseWindowRemaining(2*hour+10*60000)).toBe('2 h 10 min');
   });
   it('uses the last inbound per channel scoped by company and never writes',async()=>{
-    const ids={whatsapp:'w-id',instagram:'ig-id',messenger:'fb-id'};
+    const ids={
+      whatsapp:'11111111-1111-4111-8111-111111111111',
+      instagram:'22222222-2222-4222-8222-222222222222',
+      messenger:'33333333-3333-4333-8333-333333333333',
+    };
     const queries:any[]=[];
     function query(table:string){
       let company='', author='', idsFilter:string[]=[];
