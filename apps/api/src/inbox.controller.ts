@@ -167,9 +167,7 @@ export class InboxController {
 
     // This is a queue of unassigned WAITING chats, not unread counters on
     // already-taken or transferred conversations.
-    const waitingSessions=sessions.filter(
-      session=>session.attentionStatus==='waiting' && !session.assignedToUserId,
-    );
+    // Count only unassigned waiting chats, never unread messages on claimed chats.
     let lastCustomerTimes=new Map<string,string>();
     try{
       lastCustomerTimes=await loadLastCustomerMessageTimes(
@@ -182,7 +180,9 @@ export class InboxController {
     return {
       ok: true,
       ...payload,
-      pendingTotal:waitingSessions.length,
+      pendingTotal: payload.pendingTotal + socialSessions.filter(
+        session => session.attentionStatus === 'waiting' && !session.assignedToUserId,
+      ).length,
       sessions:sessions.map(session=>({
         ...session,
         // Null means unknown. Never substitute lastMessageAt, as business
