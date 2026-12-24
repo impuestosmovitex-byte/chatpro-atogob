@@ -557,6 +557,14 @@ export class WhatsappWebhookController {
     const reply = activeTemporaryAutoReply(profile.settings);
     if (!reply) return false;
     try {
+      // Reopen a previously closed thread on a new inbound, just like the normal flow.
+      // Existing waiting or assigned conversations retain their ownership.
+      if (session.attentionStatus === 'closed') {
+        const current = await this.conversationMemoryService.getSessionById(session.id);
+        if (current.attentionStatus === 'closed') {
+          await this.conversationMemoryService.resumeAiConversation(session.id, 'system');
+        }
+      }
       const sent = await this.whatsappMessagingService.sendText(profile.id, phone, reply);
       await this.conversationMemoryService.saveMessage({
         companyId: profile.id,
