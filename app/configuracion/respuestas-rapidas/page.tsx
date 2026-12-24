@@ -13,7 +13,7 @@ export default function QuickRepliesPage(){
  // but DOM FormData avoids races with pending React state updates.
  const fields=new FormData(e.currentTarget);
  const payload={
-  shortcut:String(fields.get('shortcut')??'').trim().replace(/^\\/+/, '').toLowerCase(),
+  shortcut:String(fields.get('shortcut')??'').trim().replace(/^[/]+/, '').toLowerCase(),
   title:String(fields.get('title')??'').trim(),
   category:String(fields.get('category')??'').trim()||'General',
   body:String(fields.get('body')??'').trim(),
