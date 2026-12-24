@@ -2,6 +2,11 @@ import { QuickRepliesController } from './quick-replies.controller';
 import { BadRequestException } from '@nestjs/common';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Test } from '@nestjs/testing';
+import { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import { ConversationMemoryService } from './conversation-memory.service';
+import { SupabaseService } from './supabase.service';
 
 describe('MW1 respuestas rápidas: validar, crear y mostrar errores sin producción',()=>{
   const originalKey=process.env.CHATPRO_INBOX_KEY;
@@ -48,6 +53,44 @@ describe('MW1 respuestas rápidas: validar, crear y mostrar errores sin producci
     expect(inserted).toEqual([expect.objectContaining({
       shortcut:'inter',title:'Información de envíos',category:'General',body,
     })]);
+  });
+  it('acepta el POST HTTP real con JSON del formulario y el parser de Nest',async()=>{
+    const inserted:any[]=[];
+    const row={
+      id:'00000000-0000-4000-8000-000000000002',
+      company_id:'00000000-0000-4000-8000-000000000001',
+      shortcut:'inter',title:'Información de envíos',
+      body:'Consulta la guía en https://siguetuenvio.interrapidisimo.com/principal',
+      category:'General',sort_order:0,is_active:true,
+    };
+    const q:any={
+      insert:(record:any)=>{inserted.push(record);return q;},
+      select:()=>q,
+      single:async()=>({data:row,error:null}),
+    };
+    const mod=await Test.createTestingModule({
+      controllers:[QuickRepliesController],
+      providers:[
+        {provide:ConversationMemoryService,useValue:{
+          getCompanyProfile:async()=>({id:row.company_id,slug:'tenant-test',name:'Tenant Test'}),
+        }},
+        {provide:SupabaseService,useValue:{getClient:()=>({from:()=>q})}},
+      ],
+    }).compile();
+    const app:INestApplication=mod.createNestApplication({rawBody:true});
+    await app.init();
+    try{
+      const response=await request(app.getHttpServer())
+        .post('/quick-replies?company=tenant-test')
+        .set('x-chatpro-inbox-key','test-only-inbox-key')
+        .set('content-type','application/json')
+        .send({shortcut:'inter',title:row.title,body:row.body,category:row.category});
+      expect(response.status).toBe(201);
+      expect(response.body).toMatchObject({ok:true,quickReply:{shortcut:'inter'}});
+      expect(inserted).toEqual([expect.objectContaining({
+        shortcut:'inter',title:row.title,body:row.body,
+      })]);
+    }finally{await app.close();}
   });
   it('explica qué falta en vez de devolver un Bad Request genérico',async()=>{
     const {controller}=setup();
