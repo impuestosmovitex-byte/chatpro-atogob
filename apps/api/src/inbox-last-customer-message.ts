@@ -33,9 +33,15 @@ export async function loadLastCustomerMessageTimes(
 ): Promise<Map<string,string>> {
   const bySession=new Map<string,string>();
   if(!companyId || sessions.length===0)return bySession;
+  // Synthetic automation history identifiers are not UUID DB session IDs.
+  // Passing them to PostgREST's UUID filter would invalidate the full batch.
+  const isRealSession = (s: InboxWindowSession): boolean =>
+    !s.restricted && s.context?.read_only_automation !== true &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s.id);
+  const eligible=sessions.filter(isRealSession);
   const groups=[
-    {table:'conversations',ids:sessions.filter(s=>!isSocial(s) && !s.restricted).map(s=>s.id)},
-    {table:'social_conversations',ids:sessions.filter(s=>isSocial(s) && !s.restricted).map(s=>s.id)},
+    {table:'conversations',ids:eligible.filter(s=>!isSocial(s)).map(s=>s.id)},
+    {table:'social_conversations',ids:eligible.filter(s=>isSocial(s)).map(s=>s.id)},
   ];
   for(const {table,ids:allIds} of groups){
     for(let offset=0;offset<allIds.length;offset+=50){
