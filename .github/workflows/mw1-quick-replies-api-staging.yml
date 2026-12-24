@@ -1,0 +1,33 @@
+name: MW1 safe quick replies API staging validation
+
+on:
+  push:
+    branches: [feature/mw1-quick-replies-api-staging-20261224]
+  workflow_dispatch:
+
+permissions: {contents: read}
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    defaults:
+      run: {working-directory: apps/api}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - name: Guard staging isolation and fictitious-only quick replies
+        run: |
+          grep -q "assertStagingIsolation()" src/main.ts
+          grep -q "StagingAppModule" src/main.ts
+          grep -q "MW1_STAGING_MODE" src/quick-replies.controller.ts
+          grep -q "mw1-prueba-contratacion" src/quick-replies.controller.ts
+          grep -q "QuickRepliesController" src/staging-app.module.ts
+          grep -q "enable row level security" ../../supabase/migrations/202612240001_staging_quick_replies_test_only.sql
