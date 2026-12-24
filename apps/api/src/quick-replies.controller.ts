@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, Controller, Delete, Get, Headers,
+  BadRequestException, ForbiddenException, Body, Controller, Delete, Get, Headers,
   HttpCode, Param, Post, Put, Query, UnauthorizedException,
 } from '@nestjs/common';
 import { ConversationMemoryService } from './conversation-memory.service';
@@ -35,6 +35,9 @@ export class QuickRepliesController {
   async create(@Headers('x-chatpro-inbox-key') key = '', @Query('company') company = '', @Body() body: ReplyBody = {}) {
     this.auth(key);
     const profile = await this.memory.getCompanyProfile(this.company(company));
+    if (process.env.MW1_STAGING_MODE === 'true' && profile.slug !== 'mw1-prueba-contratacion') {
+      throw new ForbiddenException('En staging las respuestas rápidas solo pueden modificarse en la empresa ficticia de pruebas.');
+    }
     const payload = this.payload(body);
     const { data, error } = await this.supabase.getClient()
       .from('quick_replies')
@@ -49,6 +52,9 @@ export class QuickRepliesController {
   async update(@Headers('x-chatpro-inbox-key') key = '', @Query('company') company = '', @Param('id') id = '', @Body() body: ReplyBody = {}) {
     this.auth(key);
     const profile = await this.memory.getCompanyProfile(this.company(company));
+    if (process.env.MW1_STAGING_MODE === 'true' && profile.slug !== 'mw1-prueba-contratacion') {
+      throw new ForbiddenException('En staging las respuestas rápidas solo pueden modificarse en la empresa ficticia de pruebas.');
+    }
     const changes: Record<string, unknown> = {};
     if (body.shortcut !== undefined || body.title !== undefined || body.body !== undefined || body.category !== undefined) Object.assign(changes, this.payload(body));
     if (typeof body.isActive === 'boolean') changes.is_active = body.isActive;
@@ -65,6 +71,9 @@ export class QuickRepliesController {
   async remove(@Headers('x-chatpro-inbox-key') key = '', @Query('company') company = '', @Param('id') id = '') {
     this.auth(key);
     const profile = await this.memory.getCompanyProfile(this.company(company));
+    if (process.env.MW1_STAGING_MODE === 'true' && profile.slug !== 'mw1-prueba-contratacion') {
+      throw new ForbiddenException('En staging las respuestas rápidas solo pueden modificarse en la empresa ficticia de pruebas.');
+    }
     const { error } = await this.supabase.getClient().from('quick_replies').delete().eq('id', id).eq('company_id', profile.id);
     if (error) throw new BadRequestException(error.message);
     return { ok: true };
@@ -81,12 +90,13 @@ export class QuickRepliesController {
   }
   private text(value: unknown) { return typeof value === 'string' ? value.trim() : ''; }
   private payload(input: ReplyBody) {
-    const shortcut = this.text(input.shortcut).replace(/^\//, '').toLowerCase();
+    const shortcut = this.text(input.shortcut).replace(/^[/]+/, '').trim().toLowerCase();
     const title = this.text(input.title);
     const body = this.text(input.body);
     const category = this.text(input.category) || 'General';
     if (!/^[a-z0-9_-]{1,40}$/.test(shortcut)) throw new BadRequestException('El atajo solo puede usar letras minúsculas, números, guion o guion bajo.');
-    if (!title || !body) throw new BadRequestException('Completa título y texto.');
+    if (!title) throw new BadRequestException('Completa el título interno de la respuesta rápida.');
+    if (!body) throw new BadRequestException('Escribe el texto de la respuesta rápida.');
     return { shortcut, title: title.slice(0,80), body: body.slice(0,4000), category: category.slice(0,60) };
   }
   private reply(row: Record<string, unknown>) {
