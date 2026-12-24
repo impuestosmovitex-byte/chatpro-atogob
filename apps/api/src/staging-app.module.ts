@@ -29,6 +29,7 @@ import { ConversationMemoryService } from './conversation-memory.service';
 import { PushNotificationService } from './push-notification.service';
 import { ConversationEventsService } from './conversation-events.service';
 import { RolesController } from './roles.controller';
+import { QuickRepliesController } from './quick-replies.controller';
 import { StagingMyPlanController } from './staging-my-plan.controller';
 import { StagingSubscriptionAdminController } from './staging-subscription-admin.controller';
 import { StagingSalesAssistantController, StagingSalesAssistantService } from './staging-sales-assistant.controller';
@@ -58,6 +59,8 @@ class StagingHealthController {
     UsersController,
     // Reuse the secured tenant role reader; staging writes are explicitly denied.
     RolesController,
+    // Only the fictitious tenant may mutate quick replies in this isolated staging module.
+    QuickRepliesController,
     // Reuse existing settings reader; its PUT is disabled for staging.
     CompanySettingsController,
     StagingMyPlanController,
