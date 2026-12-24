@@ -287,6 +287,7 @@ type ApiList = {
 type ApiConversation = {
   ok: boolean;
   error?: string;
+  message?: string;
   company?: InboxConversation["company"];
   session?: ConversationSession;
   messages?: InboxMessage[];
@@ -1928,6 +1929,26 @@ export default function Home() {
 
   const HISTORY_PAGE_SIZE = 120;
 
+  function removeClosedConversation(sessionId: string) {
+    // A successful close is definitive; never re-open that chat just to refresh it.
+    setSessions((current) => current.filter((item) => item.id !== sessionId));
+    if (activeSessionIdRef.current === sessionId) {
+      activeSessionIdRef.current = "";
+      setSelected((current) =>
+        current?.session.id === sessionId ? null : current,
+      );
+      setMobileActionsOpen(false);
+    }
+
+    // Notifications and customer links can navigate with ?session=<id>.
+    // Remove only the closed target so reloading the page won't open it again.
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("session") === sessionId) {
+      url.searchParams.delete("session");
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }
+
   async function openConversation(
     sessionId: string,
     silent = false,
@@ -1939,6 +1960,7 @@ export default function Home() {
      * el clic del usuario.
      */
     if (silent) {
+      if (activeSessionIdRef.current !== sessionId) return;
       if (silentConversationBusyRef.current) {
         return;
       }
@@ -2007,8 +2029,22 @@ export default function Home() {
         return;
       }
 
+      if (
+        response.status === 400 &&
+        typeof data.message === "string" &&
+        data.message.startsWith("La conversación está finalizada.")
+      ) {
+        // Also reconcile close actions performed by another advisor or tab.
+        removeClosedConversation(sessionId);
+        if (!silent) {
+          setError("");
+          setActionMessage("Conversación finalizada.");
+        }
+        return;
+      }
+
       if (!response.ok || !data.ok || !data.session || !data.company) {
-        throw new Error(data.error || "No se pudo abrir la conversación.");
+        throw new Error(data.message || data.error || "No se pudo abrir la conversación.");
       }
 
       const company = data.company;
@@ -2422,6 +2458,11 @@ export default function Home() {
          * La actualización normal de la bandeja reconciliará después
          * el estado confirmado del servidor.
          */
+      } else if (action === "close") {
+        removeClosedConversation(sessionId);
+        // The backend excludes closed sessions from the active inbox.
+        // Refresh only the list; GET of a closed conversation returns 400.
+        void loadList(false);
       } else if (action === "take" && data.session) {
         // The backend already returned the real updated assignment. Show it
         // immediately instead of waiting for a full list AND chat reload.
