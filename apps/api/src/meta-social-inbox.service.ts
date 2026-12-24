@@ -158,9 +158,14 @@ export class MetaSocialInboxService {
           'closed_at',
           'last_message_at',
           'created_at',
+          'last_customer:social_conversations!social_conversations_session_id_fkey(created_at)',
         ].join(', '),
       )
       .eq('company_id', companyId)
+      .eq('last_customer.company_id', companyId)
+      .eq('last_customer.sender', 'customer')
+      .order('created_at', { ascending: false, referencedTable: 'last_customer' })
+      .limit(1, { referencedTable: 'last_customer' })
       .neq('attention_status', 'closed');
 
     if (
@@ -169,6 +174,9 @@ export class MetaSocialInboxService {
       status === 'human'
     ) {
       query = query.eq('attention_status', status);
+    }
+    if (status === 'waiting') {
+      query = query.is('assigned_to_user_id', null);
     }
 
     if (advisorUserId) {
@@ -304,6 +312,9 @@ export class MetaSocialInboxService {
           typeof row.last_message_at === 'string'
             ? row.last_message_at
             : new Date().toISOString(),
+        lastCustomerMessageAt:
+          typeof row.last_customer?.[0]?.created_at === 'string'
+            ? row.last_customer[0].created_at : null,
         pendingCount:
           Number(row.pending_count) || 0,
         pendingSince:
@@ -385,10 +396,15 @@ export class MetaSocialInboxService {
             'closed_at',
             'last_message_at',
             'created_at',
+            'last_customer:social_conversations!social_conversations_session_id_fkey(created_at)',
           ].join(', '),
         )
         .eq('id', sessionId)
         .eq('company_id', company.id)
+        .eq('last_customer.company_id', company.id)
+        .eq('last_customer.sender', 'customer')
+        .order('created_at', { ascending: false, referencedTable: 'last_customer' })
+        .limit(1, { referencedTable: 'last_customer' })
         .maybeSingle();
 
     if (sessionError) {
@@ -441,6 +457,9 @@ export class MetaSocialInboxService {
         typeof socialRow.last_message_at === 'string'
           ? socialRow.last_message_at
           : new Date().toISOString(),
+      lastCustomerMessageAt:
+        typeof socialRow.last_customer?.[0]?.created_at === 'string'
+          ? socialRow.last_customer[0].created_at : null,
       pendingCount:
         Number(socialRow.pending_count) || 0,
       pendingSince:

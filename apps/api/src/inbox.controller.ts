@@ -155,6 +155,7 @@ export class InboxController {
                 }
               ).contact,
           lastMessage: restricted ? null : session.lastMessage,
+          lastCustomerMessageAt: restricted ? null : session.lastCustomerMessageAt,
         };
       })
       .filter(

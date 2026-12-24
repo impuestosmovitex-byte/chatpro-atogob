@@ -39,6 +39,11 @@ const SESSION_FIELDS = [
   'closed_at',
 ].join(', ');
 
+// PostgREST embeds the last inbound message per session, using the existing
+// session_id/created_at index. Outbound sends never restart the service window.
+const INBOX_SESSION_FIELDS = SESSION_FIELDS +
+  ', last_customer:conversations!conversations_session_id_fkey(created_at)';
+
 export type CompanyProfile = {
   id: string;
   slug: string;
@@ -55,6 +60,7 @@ export type ConversationSession = {
   stage: string;
   context: JsonObject;
   lastMessageAt: string;
+  lastCustomerMessageAt?: string | null;
   pendingCount: number;
   pendingSince: string | null;
   attentionStatus: AttentionStatus;
@@ -2109,6 +2115,10 @@ export class ConversationMemoryService {
       if (normalizedStatus) {
         filtered = filtered.eq('attention_status', normalizedStatus);
       }
+      // Pending advisor is a queue of unassigned chats, not the unread count.
+      if (normalizedStatus === 'waiting') {
+        filtered = filtered.is('assigned_to_user_id', null);
+      }
 
       if (searchText) {
         filtered = filtered.in('id', Array.from(matchedSessionIds));
@@ -2190,7 +2200,11 @@ export class ConversationMemoryService {
     let pendingQuery = applyCommonFilters(
       client
         .from('conversation_sessions')
-        .select(SESSION_FIELDS)
+        .select(INBOX_SESSION_FIELDS)
+        .eq('last_customer.company_id', profile.id)
+        .eq('last_customer.sender', 'customer')
+        .order('created_at', { ascending: false, referencedTable: 'last_customer' })
+        .limit(1, { referencedTable: 'last_customer' })
         .gt('pending_count', 0),
     )
       .order('last_message_at', { ascending: false });
@@ -2216,7 +2230,11 @@ export class ConversationMemoryService {
       const recentQuery = applyCommonFilters(
         client
           .from('conversation_sessions')
-          .select(SESSION_FIELDS)
+          .select(INBOX_SESSION_FIELDS)
+          .eq('last_customer.company_id', profile.id)
+          .eq('last_customer.sender', 'customer')
+          .order('created_at', { ascending: false, referencedTable: 'last_customer' })
+          .limit(1, { referencedTable: 'last_customer' })
           .eq('pending_count', 0),
       )
         .order('last_message_at', { ascending: false })
@@ -2844,7 +2862,11 @@ export class ConversationMemoryService {
     const client = this.supabaseService.getClient();
     const { data: sessionRow, error: sessionError } = await client
       .from('conversation_sessions')
-      .select(SESSION_FIELDS)
+      .select(INBOX_SESSION_FIELDS)
+      .eq('last_customer.company_id', profile.id)
+      .eq('last_customer.sender', 'customer')
+      .order('created_at', { ascending: false, referencedTable: 'last_customer' })
+      .limit(1, { referencedTable: 'last_customer' })
       .eq('id', id)
       .eq('company_id', profile.id)
       .maybeSingle();
@@ -3926,10 +3948,17 @@ export class ConversationMemoryService {
       throw new Error('La sesión recibida no tiene los datos requeridos.');
     }
 
+    const inboundRows = Array.isArray(row.last_customer) ? row.last_customer : undefined;
+    const lastInbound = inboundRows?.[0] as { created_at?: unknown } | undefined;
+
     return {
       id,
       companyId,
       customerPhone,
+      ...(inboundRows ? {
+        lastCustomerMessageAt: typeof lastInbound?.created_at === 'string'
+          ? lastInbound.created_at : null,
+      } : {}),
       stage:
         typeof row.stage === 'string' && row.stage.trim()
           ? row.stage
