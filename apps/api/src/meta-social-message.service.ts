@@ -1133,6 +1133,13 @@ export class MetaSocialMessageService {
       `[ChatPro][Instagram] mensaje guardado company=${input.companyId} sender=${input.senderId} count=${inboundMessageCount}`,
     );
 
+    // Return null to stop normal AI batching; the inbound was already saved.
+    if (await this.socialAiService.sendTemporaryCompanyReply({
+      companyId: input.companyId, sessionId, channel: 'instagram',
+      accountId: input.instagramId, recipientId: input.senderId,
+      credentialsEncrypted: input.credentialsEncrypted, setupSource: input.setupSource,
+      apiVersion: input.apiVersion,
+    })) return null;
     return sessionId;
   }
 
@@ -1492,6 +1499,12 @@ export class MetaSocialMessageService {
       `[ChatPro][Messenger] mensaje guardado company=${input.companyId} sender=${input.senderId} count=${inboundMessageCount}`,
     );
 
+    // Return null to stop normal AI batching; the inbound was already saved.
+    if (await this.socialAiService.sendTemporaryCompanyReply({
+      companyId: input.companyId, sessionId, channel: 'messenger',
+      accountId: input.pageId, recipientId: input.senderId,
+      credentialsEncrypted: input.credentialsEncrypted,
+    })) return null;
     return sessionId;
   }
 

@@ -1,5 +1,6 @@
 import { splitWhatsappInboundWebhookMessages } from './whatsapp-webhook-batch';
 import OpenAI, { toFile } from 'openai';
+import { activeTemporaryAutoReply } from './temporary-auto-reply';
 import {
   Body,
   Controller,
@@ -548,6 +549,36 @@ export class WhatsappWebhookController {
     }
   }
 
+  private async sendTemporaryCompanyReply(
+    profile: CompanyProfile,
+    session: ConversationSession,
+    phone: string,
+  ): Promise<boolean> {
+    const reply = activeTemporaryAutoReply(profile.settings);
+    if (!reply) return false;
+    try {
+      const sent = await this.whatsappMessagingService.sendText(profile.id, phone, reply);
+      await this.conversationMemoryService.saveMessage({
+        companyId: profile.id,
+        sessionId: session.id,
+        customerPhone: phone,
+        message: reply,
+        sender: 'assistant',
+        authorType: 'ai',
+        providerMessageId: sent.messageId,
+        aiResponse: reply,
+        messageSource: 'temporary_auto_reply',
+        sourceName: 'Aviso temporal de atención',
+      });
+      await this.conversationMemoryService.touchSession(session.id);
+      console.log(`[ChatPro][WhatsApp][temporary-auto-reply] enviado session=${session.id}`);
+    } catch (error) {
+      console.error('[ChatPro][WhatsApp][temporary-auto-reply] No se pudo entregar o registrar el aviso:', error);
+    }
+    // An active notice also suppresses the ordinary AI flow if delivery fails.
+    return true;
+  }
+
   private async processIncomingLocation(input: {
     incomingPhoneNumberId: string;
     phone: string;
@@ -621,6 +652,7 @@ export class WhatsappWebhookController {
     }
 
     await this.conversationMemoryService.touchSession(session.id);
+    if (await this.sendTemporaryCompanyReply(profile, session, input.phone)) return;
 
     if (
       session.attentionStatus === 'waiting' ||
@@ -810,6 +842,7 @@ export class WhatsappWebhookController {
     }
 
     await this.conversationMemoryService.touchSession(session.id);
+    const temporaryReplyHandled = await this.sendTemporaryCompanyReply(profile, session, input.phone);
 
     try {
       const media =
@@ -837,6 +870,7 @@ export class WhatsappWebhookController {
         '[ChatPro][inbound-failover] Falló la descarga o guardado del archivo:',
         error,
       );
+      if (temporaryReplyHandled) return;
 
       await this.handoffUnhandledInboundFailure({
         incomingPhoneNumberId: input.incomingPhoneNumberId,
@@ -849,6 +883,7 @@ export class WhatsappWebhookController {
       return;
     }
 
+    if (temporaryReplyHandled) return;
     if (
       session.attentionStatus === 'waiting' ||
       session.attentionStatus === 'human'
@@ -1110,6 +1145,8 @@ export class WhatsappWebhookController {
       }
 
       await this.conversationMemoryService.touchSession(session.id);
+      const temporaryReplyHandled = await this.sendTemporaryCompanyReply(profile, session, input.phone);
+      if (temporaryReplyHandled) replySent = true;
 
       const media = await this.whatsappMessagingService.downloadRawMedia(
         profile.id,
@@ -1127,6 +1164,7 @@ export class WhatsappWebhookController {
         filename: 'imagen',
       });
 
+      if (temporaryReplyHandled) return;
       if (
         session.attentionStatus === 'waiting' ||
         session.attentionStatus === 'human'
@@ -2860,6 +2898,7 @@ export class WhatsappWebhookController {
       }
 
       await this.conversationMemoryService.touchSession(session.id);
+      if (await this.sendTemporaryCompanyReply(profile, session, input.phone)) return;
 
       if (
         session.attentionStatus === 'waiting' ||
@@ -3197,6 +3236,7 @@ export class WhatsappWebhookController {
       }
 
       await this.conversationMemoryService.touchSession(session.id);
+      if (await this.sendTemporaryCompanyReply(profile, session, input.phone)) return;
 
       // Resolve the exact automation that the customer replied to,
       // including ordinary text replies quoting a previously sent template.

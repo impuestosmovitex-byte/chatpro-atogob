@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import OpenAI from 'openai';
+import { activeTemporaryAutoReply } from './temporary-auto-reply';
 import { SupabaseService } from './supabase.service';
 import { IntegrationCredentialsService } from './integration-credentials.service';
 import { ConversationMemoryService } from './conversation-memory.service';
@@ -17,6 +18,58 @@ export class MetaSocialAiService {
     private readonly chatAgentService: ChatAgentService,
     private readonly agentSessionRuntimeService: AgentSessionRuntimeService,
   ) {}
+
+  // Called only after an inbound message has been saved and deduplicated.
+  // This never takes ownership, changes attention status or clears unread messages.
+  async sendTemporaryCompanyReply(input: {
+    companyId: string;
+    sessionId: string;
+    channel: 'instagram' | 'messenger';
+    accountId: string;
+    recipientId: string;
+    credentialsEncrypted: string | null;
+    setupSource?: string;
+    apiVersion?: string;
+  }): Promise<boolean> {
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('company_settings')
+      .select('settings')
+      .eq('company_id', input.companyId)
+      .maybeSingle();
+    if (error) throw new Error(`No se pudo consultar el aviso temporal: ${error.message}`);
+    const reply = activeTemporaryAutoReply(data?.settings || {});
+    if (!reply) return false;
+    try {
+      const providerMessageId = input.channel === 'instagram'
+        ? await this.sendInstagramText({
+            instagramId: input.accountId, recipientId: input.recipientId,
+            text: reply, credentialsEncrypted: input.credentialsEncrypted,
+            setupSource: input.setupSource, apiVersion: input.apiVersion,
+          })
+        : await this.sendMessengerText({
+            pageId: input.accountId, recipientId: input.recipientId,
+            text: reply, credentialsEncrypted: input.credentialsEncrypted,
+          });
+      const now = new Date().toISOString();
+      const { error: saveError } = await client.from('social_conversations').insert({
+        company_id: input.companyId, session_id: input.sessionId,
+        channel: input.channel, external_customer_id: input.recipientId,
+        provider_message_id: providerMessageId, sender: 'assistant',
+        author_type: 'assistant', message_type: 'text', message: reply,
+        media_url: null, created_at: now,
+      });
+      if (saveError) throw new Error(saveError.message);
+      const { error: updateError } = await client.from('social_conversation_sessions')
+        .update({last_message_at: now, updated_at: now})
+        .eq('id', input.sessionId).eq('company_id', input.companyId);
+      if (updateError) throw new Error(updateError.message);
+      console.log(`[ChatPro][${input.channel}][temporary-auto-reply] enviado session=${input.sessionId}`);
+    } catch (error) {
+      console.error(`[ChatPro][${input.channel}][temporary-auto-reply] No se pudo entregar o registrar el aviso:`, error);
+    }
+    return true;
+  }
 
   async replyToMessenger(input: {
     companyId: string;
