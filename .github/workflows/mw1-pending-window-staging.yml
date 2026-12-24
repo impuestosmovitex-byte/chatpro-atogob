@@ -1,0 +1,46 @@
+name: MW1 pending queue and 24h window validation (NO DEPLOY)
+
+on:
+  push:
+    branches:
+      - feature/mw1-pending-window-alerts-staging-20261224
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    name: API compile and regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+      - name: Install frozen API dependencies
+        run: npm ci --ignore-scripts
+      - name: Verify pending handoffs and response-window timestamps
+        run: npm test -- --runInBand --runTestsByPath src/inbox-pending-response-window.spec.ts
+      - name: Compile NestJS API
+        run: npm run build
+  web:
+    name: Web TypeScript and Next.js build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
