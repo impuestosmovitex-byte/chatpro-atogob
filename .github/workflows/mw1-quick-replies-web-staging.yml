@@ -1,0 +1,28 @@
+name: MW1 quick replies web staging validation
+
+on:
+  push:
+    branches: [feature/mw1-quick-replies-web-staging-20261224]
+  workflow_dispatch:
+
+permissions: {contents: read}
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - name: Preserve staging commercial registration
+        run: |
+          test -f app/admin/asignacion-planes/page.tsx
+          grep -q "new FormData(e.currentTarget)" app/configuracion/respuestas-rapidas/page.tsx
+          grep -q "name=\"body\"" app/configuracion/respuestas-rapidas/page.tsx
