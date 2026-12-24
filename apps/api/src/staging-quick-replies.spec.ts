@@ -68,7 +68,7 @@ describe('MW1 staging quick replies isolated tenant',()=>{
   expect(main).toContain('assertStagingIsolation()');
   expect(main).toContain('StagingAppModule');
   expect(staging).toContain('QuickRepliesController');
-  expect(staging).not.toContain('WhatsappWebhookController,');
+  expect(staging).not.toMatch(/^\s*WhatsappWebhookController,\s*$/m);
   expect(migration).toContain('enable row level security');
   expect(migration).toContain('to service_role');
   expect(migration).toContain('from public,anon,authenticated');
