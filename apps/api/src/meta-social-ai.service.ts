@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { Interval } from '@nestjs/schedule';
+import { WhatsappMessagingService } from './whatsapp-messaging.service';
 import OpenAI from 'openai';
 import { activeTemporaryAutoReply } from './temporary-auto-reply';
 import { SupabaseService } from './supabase.service';
@@ -17,7 +19,93 @@ export class MetaSocialAiService {
     private readonly conversationMemoryService: ConversationMemoryService,
     private readonly chatAgentService: ChatAgentService,
     private readonly agentSessionRuntimeService: AgentSessionRuntimeService,
+    @Optional() private readonly whatsappMessagingService?: WhatsappMessagingService,
   ) {}
+
+  private holidayV2Running = false;
+
+  // Independent from inbound handling. A database claim prevents re-sends,
+  // including deploy overlap; the original temporary reply stays disabled.
+  @Interval(15000)
+  async processAtogobHolidayV2(): Promise<void> {
+    const companyId = '15614ebe-87b9-40eb-96f7-a5c00c20bf5b';
+    const end = Date.parse('2026-12-26T00:00:00-05:00');
+    if (this.holidayV2Running || !this.whatsappMessagingService ||
+        Date.now() < Date.parse('2026-12-24T00:00:00-05:00') || Date.now() >= end) return;
+    this.holidayV2Running = true;
+    const client = this.supabaseService.getClient();
+    try {
+      for (let i = 0; i < 10 && Date.now() < end; i++) {
+        const { data, error } = await client.rpc('claim_atogob_holiday_v2');
+        if (error) throw new Error(error.message);
+        const claim = (Array.isArray(data) ? data[0] : null) as {
+          session_id: string; channel: 'whatsapp' | 'instagram' | 'messenger';
+          recipient: string; reason: string; message: string;
+        } | null;
+        if (!claim) break;
+        let providerMessageId: string | null = null;
+        let sent = false;
+        const record = () => client.from('atogob_holiday_v2_delivery')
+          .update({ status: sent ? 'sent' : 'error', provider_message_id: providerMessageId })
+          .eq('channel', claim.channel).eq('recipient', claim.recipient);
+        try {
+          if (Date.now() >= end || !claim.message || claim.message.length > 1000) {
+            throw new Error('Holiday notice expired or invalid');
+          }
+          if (claim.channel === 'whatsapp') {
+            const result = await this.whatsappMessagingService.sendText(companyId, claim.recipient, claim.message);
+            providerMessageId = result.messageId;
+            sent = true;
+            const { error: saveError } = await client.from('conversations').insert({
+              company_id: companyId, session_id: claim.session_id, customer_phone: claim.recipient,
+              provider_message_id: providerMessageId, sender: 'assistant', author_type: 'ai',
+              message: claim.message, message_type: 'text', status: 'sent',
+              message_source: 'temporary_auto_reply_v2', source_name: 'Aviso navideño ATOGOB V2',
+              ai_response: claim.message,
+            });
+            if (saveError) throw new Error(saveError.message);
+          } else {
+            const { data: integration, error: integrationError } = await client.from('company_integrations')
+              .select('external_id, credentials_encrypted, config')
+              .eq('company_id', companyId).eq('provider', 'meta')
+              .eq('integration_type', claim.channel).eq('status', 'active').maybeSingle();
+            if (integrationError || !integration?.external_id) throw new Error('Social integration unavailable');
+            if (Date.now() >= end) throw new Error('Holiday notice expired');
+            providerMessageId = claim.channel === 'instagram'
+              ? await this.sendInstagramText({
+                  instagramId: integration.external_id, recipientId: claim.recipient,
+                  text: claim.message, credentialsEncrypted: integration.credentials_encrypted,
+                  setupSource: integration.config?.setup_source, apiVersion: integration.config?.api_version,
+                })
+              : await this.sendMessengerText({
+                  pageId: integration.external_id, recipientId: claim.recipient,
+                  text: claim.message, credentialsEncrypted: integration.credentials_encrypted,
+                });
+            sent = true;
+            const { error: saveError } = await client.from('social_conversations').insert({
+              company_id: companyId, session_id: claim.session_id, channel: claim.channel,
+              external_customer_id: claim.recipient, provider_message_id: providerMessageId,
+              sender: 'assistant', author_type: 'assistant', message_type: 'text',
+              message: claim.message, media_url: null, created_at: new Date().toISOString(),
+            });
+            if (saveError) throw new Error(saveError.message);
+          }
+        } catch (error) {
+          // Never retry an uncertain delivery automatically: duplicate prevention wins.
+          console.error('[MW1][holiday-v2] delivery or persistence failed', claim.channel, claim.reason, error instanceof Error ? error.name : 'Error');
+        } finally {
+          const { error: recordError } = await record();
+          if (recordError) console.error('[MW1][holiday-v2] could not record delivery outcome');
+          else console.log('[MW1][holiday-v2]', claim.channel, claim.reason, sent ? 'sent' : 'error');
+        }
+      }
+    } catch (error) {
+      console.error('[MW1][holiday-v2] worker failed', error instanceof Error ? error.message : 'Error');
+    } finally {
+      this.holidayV2Running = false;
+    }
+  }
+
 
   // Called only after an inbound message has been saved and deduplicated.
   // This never takes ownership, changes attention status or clears unread messages.
