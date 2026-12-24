@@ -171,6 +171,11 @@ export class MetaSocialInboxService {
       query = query.eq('attention_status', status);
     }
 
+    if (status === 'waiting') {
+      // A transferred/taken social chat must not remain in Pending.
+      query = query.is('assigned_to_user_id', null);
+    }
+
     if (advisorUserId) {
       query = query.eq(
         'assigned_to_user_id',
@@ -593,6 +598,8 @@ export class MetaSocialInboxService {
         assigned_to_name: fullName,
         taken_at: now,
         closed_at: null,
+        pending_count: 0,
+        pending_since: null,
         updated_at: now,
       })
       .eq('id', sessionId)
