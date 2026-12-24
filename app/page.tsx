@@ -1,6 +1,7 @@
 "use client";
 
 import { AppSidebar } from "./components/AppSidebar";
+import { getResponseWindowStatus, formatResponseWindowRemaining } from "./lib/inbox-response-window";
 import { FormEvent, useEffect, useMemo, useState, useRef } from "react";
 
 type AttentionStatus = "ai" | "waiting" | "human" | "closed";
@@ -64,6 +65,9 @@ type ConversationSession = {
   stage: string;
   context: Record<string, unknown>;
   lastMessageAt: string;
+  // Latest INBOUND customer message across the full conversation, not last
+  // business/AI reply. Null means no trustworthy 24h reference.
+  lastCustomerMessageAt?: string | null;
   pendingCount: number;
   pendingSince: string | null;
   attentionStatus: AttentionStatus;
@@ -425,6 +429,44 @@ function customerChannelLabel(
   if (channel === "messenger") return "Messenger";
   if (channel === "manual") return "Contacto";
   return "WhatsApp";
+}
+
+// Operational reminders only. Instagram/Messenger may permit exceptions
+// such as Human Agent; approved WhatsApp templates are channel-specific.
+function ResponseWindowPill({
+  session,
+  nowMs,
+}: {
+  session: InboxSession;
+  nowMs: number;
+}) {
+  if (
+    session.attentionStatus !== "waiting" &&
+    session.attentionStatus !== "human"
+  ) return null;
+  const channel = customerChannel(session, session.contact);
+  const window = getResponseWindowStatus(
+    session.lastCustomerMessageAt, channel, nowMs,
+  );
+  if (window.kind !== "soon" && window.kind !== "expired") return null;
+  const label = window.kind === "soon"
+    ? `Vence en ${formatResponseWindowRemaining(window.remainingMs)}`
+    : channel === "whatsapp"
+      ? "24 h vencidas · Plantilla"
+      : "24 h estándar vencidas";
+  return (
+    <span
+      className={`response-window-pill response-window-${window.kind}`}
+      role="status"
+      title={window.kind === "expired"
+        ? channel === "whatsapp"
+          ? "Han pasado 24 horas desde el último mensaje del cliente. Usa una plantilla aprobada para retomar el contacto."
+          : "La ventana estándar de Meta terminó. Revisa las opciones de respuesta autorizadas para este canal."
+        : "La ventana estándar de Meta se acerca a las 24 horas desde el último mensaje del cliente."}
+    >
+      {window.kind === "soon" ? "◷ " : "● "}{label}
+    </span>
+  );
 }
 
 function customerInitials(phone: string, contact?: Contact | null) {
@@ -1186,6 +1228,11 @@ export default function Home() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [sessions, setSessions] = useState<InboxSession[]>([]);
+  const [responseWindowClock, setResponseWindowClock] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setResponseWindowClock(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [hasMoreSessions, setHasMoreSessions] = useState(false);
   const [nextSessionsOffset, setNextSessionsOffset] = useState(0);
   const [loadingMoreSessions, setLoadingMoreSessions] = useState(false);
@@ -1650,11 +1697,16 @@ export default function Home() {
 
           const merged = new Map(
             current
-              .filter(
-                (session) =>
-                  session.pendingCount <= 0 ||
-                  incomingIds.has(session.id),
-              )
+              .filter((session) => {
+                if (filter === "waiting") {
+                  // The waiting queue must never retain a taken/transferred
+                  // chat from an older 5-second response.
+                  return incomingIds.has(session.id) &&
+                    session.attentionStatus === "waiting" &&
+                    !session.assignedToUserId;
+                }
+                return session.pendingCount <= 0 || incomingIds.has(session.id);
+              })
               .map((session) => [session.id, session]),
           );
 
@@ -2433,9 +2485,12 @@ export default function Home() {
             : current,
         );
         setSessions((current) =>
-          current.map((item) =>
-            item.id === sessionId ? { ...item, ...confirmed } : item,
-          ),
+          current
+            .map((item) => item.id === sessionId
+              ? { ...item, ...confirmed, pendingCount: 0, pendingSince: null }
+              : item)
+            .filter((item) => filter !== "waiting" ||
+              (item.attentionStatus === "waiting" && !item.assignedToUserId)),
         );
         void loadList(false);
       } else {
@@ -4876,7 +4931,7 @@ export default function Home() {
                         : selected?.session.id === session.id
                           ? "selected"
                           : ""
-                    } ${session.pendingCount > 0 ? "has-pending" : ""} ${
+                    } ${session.attentionStatus === "waiting" && !session.assignedToUserId && session.pendingCount > 0 ? "has-pending" : ""} ${
                       session.restricted ? "restricted-search-result" : ""
                     }`}
                     onClick={() => {
@@ -4951,7 +5006,9 @@ export default function Home() {
                           {conversationCategoryLabel(session)}
                         </span>
 
-                        {session.pendingCount > 0 ? (
+                        <ResponseWindowPill session={session} nowMs={responseWindowClock} />
+
+                        {session.attentionStatus === "waiting" && !session.assignedToUserId && session.pendingCount > 0 ? (
                           <span
                             className="conversation-pending-count"
                             aria-label={`${session.pendingCount} mensajes pendientes`}
@@ -5266,6 +5323,45 @@ export default function Home() {
                     ) : null}
                   </div>
                 </header>
+
+                {(() => {
+                  if (isInternalTest || readOnlyAutomation ||
+                      (selected.session.attentionStatus !== "waiting" &&
+                       selected.session.attentionStatus !== "human")) return null;
+                  const channel = customerChannel(selected.session, selected.contact);
+                  const responseWindow = getResponseWindowStatus(
+                    selected.session.lastCustomerMessageAt,
+                    channel, responseWindowClock,
+                  );
+                  if (responseWindow.kind !== "soon" &&
+                      responseWindow.kind !== "expired") return null;
+                  return (
+                    <div
+                      className={`response-window-banner response-window-${responseWindow.kind}`}
+                      role="status"
+                    >
+                      <strong>
+                        {responseWindow.kind === "soon"
+                          ? `◷ Atención: quedan ${formatResponseWindowRemaining(responseWindow.remainingMs)} para completar 24 h`
+                          : "● Ventana estándar de 24 horas vencida"}
+                      </strong>
+                      <span>
+                        {responseWindow.kind === "soon"
+                          ? "Prioriza esta conversación. El plazo se calcula desde el último mensaje del cliente, no desde tus respuestas."
+                          : channel === "whatsapp"
+                            ? "Para volver a escribir por WhatsApp, utiliza una plantilla aprobada de Meta."
+                            : "Revisa las opciones de atención permitidas por Meta para este canal; las plantillas de WhatsApp no aplican aquí."}
+                      </span>
+                      {responseWindow.kind === "expired" && channel === "whatsapp" &&
+                       canSendTemplates ? (
+                        <button className="button quiet" type="button"
+                          onClick={() => void openWhatsappTemplateDialog()}>
+                          Ver plantillas aprobadas
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })()}
 
                 {(() => {
                   const handoff = readHandoff(selected.session.context);

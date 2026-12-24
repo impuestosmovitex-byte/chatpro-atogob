@@ -945,6 +945,8 @@ export class ConversationMemoryService {
       assigned_to_name: advisor.fullName,
       taken_at: new Date().toISOString(),
       closed_at: null,
+      pending_count: 0,
+      pending_since: null,
     });
   }
 
@@ -1056,6 +1058,8 @@ export class ConversationMemoryService {
           assigned_to_name: selectedAdvisor.fullName,
           taken_at: now,
           closed_at: null,
+          pending_count: 0,
+          pending_since: null,
           context: nextContext,
           updated_at: now,
         })
@@ -1578,6 +1582,9 @@ export class ConversationMemoryService {
       assigned_to_name: name,
       taken_at: now,
       closed_at: null,
+      // A claimed/transferred conversation is no longer waiting for an advisor.
+      pending_count: 0,
+      pending_since: null,
     });
   }
 
@@ -2191,7 +2198,8 @@ export class ConversationMemoryService {
       client
         .from('conversation_sessions')
         .select(SESSION_FIELDS)
-        .gt('pending_count', 0),
+        .eq('attention_status', 'waiting')
+        .is('assigned_to_user_id', null),
     )
       .order('last_message_at', { ascending: false });
 
@@ -2217,7 +2225,7 @@ export class ConversationMemoryService {
         client
           .from('conversation_sessions')
           .select(SESSION_FIELDS)
-          .eq('pending_count', 0),
+          .neq('attention_status', 'waiting'),
       )
         .order('last_message_at', { ascending: false })
         .range(offset, offset + recentPageSize);
@@ -2241,7 +2249,7 @@ export class ConversationMemoryService {
         client
           .from('conversation_sessions')
           .select('id', { count: 'exact', head: true })
-          .eq('pending_count', 0),
+          .neq('attention_status', 'waiting'),
       );
 
       const { count, error: countError } = await countQuery;
@@ -3512,7 +3520,7 @@ export class ConversationMemoryService {
         const { data: sessionRow } = await client
           .from('conversation_sessions')
           .select(
-            'attention_status, context, pending_count, pending_since',
+            'attention_status, assigned_to_user_id, context, pending_count, pending_since',
           )
           .eq('id', input.sessionId)
           .eq('company_id', input.companyId)
@@ -3537,11 +3545,13 @@ export class ConversationMemoryService {
           typeof handoff.status === 'string' &&
           handoff.status.startsWith('pending');
 
-        const humanAttention =
-          sessionRow?.attention_status === 'waiting' ||
-          sessionRow?.attention_status === 'human';
+        // Never resurrect a waiting-queue badge on a taken conversation:
+        // stale handoff.context may still say "pending" after assignment.
+        const waitingForAdvisor =
+          sessionRow?.attention_status === 'waiting' &&
+          !sessionRow?.assigned_to_user_id;
 
-        if (handoffPending && humanAttention) {
+        if (handoffPending && waitingForAdvisor) {
           const currentPending = Number(sessionRow?.pending_count ?? 0);
           const existingPendingSince =
             typeof sessionRow?.pending_since === 'string' &&
