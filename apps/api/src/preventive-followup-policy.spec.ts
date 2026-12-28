@@ -4,6 +4,7 @@ describe('preventive followup', () => {
   const at = (h: number) => new Date(now - 3600000*h).toISOString();
   const base = {status:'human',lastInboundAt:at(15),lastAdvisorAt:null,latestAuthor:'customer',now};
   it('returns assigned unresolved chat to AI after 15h',()=>expect(preventiveFollowup(base)).toBe('return_to_ai'));
+  it('returns an assigned unresolved handoff after 15h',()=>expect(preventiveFollowup({...base,latestAuthor:'ai',pendingHandoff:true})).toBe('return_to_ai'));
   it('does not interrupt recent assignment',()=>expect(preventiveFollowup({...base,takenAt:at(1)})).toBeNull());
   it('does not send before 15h',()=>expect(preventiveFollowup({...base,lastInboundAt:at(14.99)})).toBeNull());
   it('keeps answered chat untouched',()=>expect(preventiveFollowup({...base,lastAdvisorAt:at(1)})).toBeNull());
