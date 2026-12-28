@@ -88,6 +88,7 @@ import { WhatsappTemplateExecutionService } from './whatsapp-template-execution.
 import { PushNotificationController } from './push-notification.controller';
 import { PushNotificationService } from './push-notification.service';
 import { AiConversationArchiveService } from './ai-conversation-archive.service';
+import { PreventiveFollowupService } from './preventive-followup.service';
 import { ContactTagsController } from './contact-tags.controller';
 import { PublicLeadsController } from './public-leads.controller';
 import { LeadRegistryController } from './lead-registry.controller';
@@ -187,6 +188,7 @@ import { EffixWhatsappDeliveryService } from './effix-whatsapp-delivery.service'
     WhatsappTemplateExecutionService,
     PushNotificationService,
     AiConversationArchiveService,
+    PreventiveFollowupService,
   ],
 })
 export class AppModule implements NestModule {
