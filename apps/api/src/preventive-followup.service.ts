@@ -31,8 +31,8 @@ export class PreventiveFollowupService {
     // Explicit opt-in, scoped to ATOGOB; never automatically enabled in staging.
     if (this.running || !['dry-run','enabled'].includes(mode || '')) return;
     this.running = true;
-    const db = this.supabase.getClient();
     try {
+      const db = this.supabase.getClient();
       const { data: company, error } = await db.from('companies').select('id').eq('slug','atogob').maybeSingle();
       if (error || !company) return;
       const cfg = await db.from('company_settings').select('settings').eq('company_id',company.id).maybeSingle();
@@ -45,7 +45,7 @@ export class PreventiveFollowupService {
             .eq('company_id',company.id).in('attention_status',['waiting','human'])
             .gt('last_message_at',new Date(Date.now()-24*H).toISOString())
             .order('last_message_at',{ascending:true}).order('id',{ascending:true}).range(offset,offset+99);
-          if (channel !== 'whatsapp') query = query.eq('channel',channel);
+          query = query.eq('channel',channel);
           const rows = await query;
           if (rows.error) throw rows.error;
           if (!rows.data?.length) break;
