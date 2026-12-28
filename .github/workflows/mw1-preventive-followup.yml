@@ -25,5 +25,5 @@ jobs:
           cache: npm
           cache-dependency-path: apps/api/package-lock.json
       - run: npm ci
-      - run: npm test -- --runInBand preventive-followup-policy
+      - run: npm test -- --runInBand preventive-followup
       - run: npm run build
