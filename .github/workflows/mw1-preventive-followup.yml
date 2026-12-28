@@ -1,0 +1,29 @@
+name: MW1 preventive followup safety
+on:
+  pull_request:
+    branches:
+      - fix/mw1-global-visual-components-inbox-speed-20261202
+    paths:
+      - 'apps/api/src/preventive-followup*'
+      - 'apps/api/src/meta-social-ai.service.ts'
+      - 'apps/api/src/app.module.ts'
+      - '.github/workflows/mw1-preventive-followup.yml'
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+      - run: npm ci
+      - run: npm test -- --runInBand preventive-followup-policy
+      - run: npm run build
