@@ -16,7 +16,7 @@ export function preventiveFollowup(input: Input): FollowupDecision {
   if (age < 0 || age >= 24 * H - 60_000) return null;
   if (Number.isFinite(advisor) && advisor >= inbound) return null;
   if (input.latestSource === 'preventive_followup') return null;
-  if (input.status === 'human' && input.latestAuthor === 'customer') {
+  if (input.status === 'human' && (input.latestAuthor === 'customer' || input.pendingHandoff)) {
     const activity = Math.max(inbound, Number.isFinite(taken) ? taken : inbound, Number.isFinite(advisor) ? advisor : inbound);
     return input.now - activity >= 15 * H ? 'return_to_ai' : null;
   }
