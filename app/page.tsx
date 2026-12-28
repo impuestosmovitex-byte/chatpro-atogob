@@ -1,6 +1,7 @@
 "use client";
 
 import { AppSidebar } from "./components/AppSidebar";
+import { classifyAttention, effectivePendingCount, needsAdvisorQueue } from "./lib/inbox-attention";
 import { FormEvent, useEffect, useMemo, useState, useRef } from "react";
 
 type AttentionStatus = "ai" | "waiting" | "human" | "closed";
@@ -423,8 +424,7 @@ function matchesInboxFilter(
   advisorUserId = "",
 ) {
   if (filter === "waiting") {
-    return session.attentionStatus === "waiting" &&
-      !session.assignedToUserId && !session.assignedToName?.trim();
+    return needsAdvisorQueue(session);
   }
   if (filter === "human") {
     return session.attentionStatus === "human" &&
@@ -4403,9 +4403,18 @@ export default function Home() {
       channelFilter,
   );
 
+  // Use already-loaded history only when it matches the list preview exactly.
+  // Never issue a detail request solely to classify a conversation.
+  function previousForAttention(session: InboxSession): InboxMessage | undefined {
+    if (selected?.session.id !== session.id || !session.lastMessage?.id) return;
+    const history = selected.messages;
+    const lastIndex = history.findIndex((item) => item.id === session.lastMessage?.id);
+    if (lastIndex <= 0 || lastIndex !== history.length - 1) return;
+    return history[lastIndex - 1];
+  }
   const displayedSessions = unreadOnly
     ? channelSessions.filter(
-        (session) => session.pendingCount > 0,
+        (session) => effectivePendingCount(session, previousForAttention(session)) > 0,
       )
     : channelSessions;
 
@@ -4419,7 +4428,6 @@ export default function Home() {
 
   const showLoadMoreConversations =
     hasMoreSessions &&
-    !unreadOnly &&
     !mobileSearch.trim();
 
   const selectedWindow = selected
@@ -4969,9 +4977,16 @@ export default function Home() {
                 );
 
                 const serviceWindow = customerServiceWindow(session, session.contact, windowNow);
+                const previous = previousForAttention(session);
+                const operationalStatus = classifyAttention(session, previous);
+                const visiblePending = effectivePendingCount(session, previous);
                 const assignmentLabel =
                   session.context?.read_only_automation === true
                     ? "Solo historial de automatizaciones"
+                    : operationalStatus === "awaiting-customer"
+                    ? "Esperando al cliente"
+                    : operationalStatus === "resolved" && session.attentionStatus !== "closed"
+                    ? "Atención resuelta"
                     : session.attentionStatus === "ai"
                     ? session.takeAvailable
                       ? "Atendido por IA · disponible"
@@ -4996,7 +5011,7 @@ export default function Home() {
                         : selected?.session.id === session.id
                           ? "selected"
                           : ""
-                    } ${session.pendingCount > 0 ? "has-pending" : ""} ${
+                    } ${visiblePending > 0 ? "has-pending" : ""} ${
                       session.restricted ? "restricted-search-result" : ""
                     } ${serviceWindow ? `service-window-${serviceWindow.tone}` : ""}`}
                     onClick={() => {
@@ -5071,13 +5086,13 @@ export default function Home() {
                           {conversationCategoryLabel(session)}
                         </span>
 
-                        {session.pendingCount > 0 ? (
+                        {visiblePending > 0 ? (
                           <span
                             className="conversation-pending-count"
-                            aria-label={`${session.pendingCount} mensajes pendientes`}
-                            title={`${session.pendingCount} mensajes pendientes`}
+                            aria-label={`${visiblePending} mensajes pendientes`}
+                            title={`${visiblePending} mensajes pendientes`}
                           >
-                            {session.pendingCount > 99 ? "99+" : session.pendingCount}
+                            {visiblePending > 99 ? "99+" : visiblePending}
                           </span>
                         ) : null}
                       </span>
