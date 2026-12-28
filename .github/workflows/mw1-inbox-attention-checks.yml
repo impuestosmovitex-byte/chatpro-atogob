@@ -1,0 +1,28 @@
+name: MW1 inbox attention checks
+on:
+  pull_request:
+    branches:
+      - release/mw1-inbox-speed-20261202
+    paths:
+      - 'app/lib/inbox-attention*'
+      - 'app/page.tsx'
+      - '.github/workflows/mw1-inbox-attention-checks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: node --test app/lib/inbox-attention.test.mjs
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
