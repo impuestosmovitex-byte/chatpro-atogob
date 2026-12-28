@@ -20,7 +20,7 @@ export function preventiveFollowup(input: Input): FollowupDecision {
     const activity = Math.max(inbound, Number.isFinite(taken) ? taken : inbound, Number.isFinite(advisor) ? advisor : inbound);
     return input.now - activity >= 15 * H ? 'return_to_ai' : null;
   }
-  if (input.status === 'waiting' && !input.assigned && (input.latestAuthor === 'customer' || input.pendingHandoff) && age >= 23 * H) {
+  if (input.status === 'waiting' && !input.assigned && (input.latestAuthor === 'customer' || input.pendingHandoff) && age >= 22 * H) {
     return 'preserve_waiting';
   }
   return null;

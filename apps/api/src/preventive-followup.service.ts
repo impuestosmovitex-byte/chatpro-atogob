@@ -7,6 +7,7 @@ import { MetaSocialAiService } from './meta-social-ai.service';
 import { activeTemporaryAutoReply } from './temporary-auto-reply';
 import { FOLLOWUP_TEXT, preventiveFollowup } from './preventive-followup-policy';
 
+export const PREVENTIVE_FOLLOWUP_CRON = '0 * * * *';
 const KEY = 'mw1_preventive_followup_attempts';
 const H = 3600000;
 type Channel = 'whatsapp' | 'instagram' | 'messenger';
@@ -25,7 +26,15 @@ export class PreventiveFollowupService {
     private readonly social: MetaSocialAiService,
   ) {}
 
-  @Cron('*/5 * * * *')
+  onModuleInit(): void {
+    const mode = process.env.MW1_PREVENTIVE_FOLLOWUP_MODE?.trim();
+    if (mode === 'enabled' || mode === 'dry-run') {
+      this.logger.log(`Preventive followup schedule=${PREVENTIVE_FOLLOWUP_CRON} mode=${mode} scope=atogob`);
+    }
+  }
+
+  // Hourly at minute 0; the 22h threshold leaves a full extra hour of margin.
+  @Cron(PREVENTIVE_FOLLOWUP_CRON)
   async sweep(): Promise<void> {
     const mode = process.env.MW1_PREVENTIVE_FOLLOWUP_MODE?.trim();
     // Explicit opt-in, scoped to ATOGOB; never automatically enabled in staging.

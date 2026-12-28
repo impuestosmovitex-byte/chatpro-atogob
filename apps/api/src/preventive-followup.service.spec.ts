@@ -1,7 +1,8 @@
-import { PreventiveFollowupService } from './preventive-followup.service';
+import { PreventiveFollowupService, PREVENTIVE_FOLLOWUP_CRON } from './preventive-followup.service';
 import { FOLLOWUP_TEXT } from './preventive-followup-policy';
 
 describe('preventive followup worker (isolated provider and database)', () => {
+  it('schedules exactly once per hour at minute zero',()=>expect(PREVENTIVE_FOLLOWUP_CRON).toBe('0 * * * *'));
   const key = 'mw1_preventive_followup_attempts';
   function setup(decision = 'return_to_ai', channel = 'whatsapp') {
     const snapshot = {
@@ -9,7 +10,7 @@ describe('preventive followup worker (isolated provider and database)', () => {
         updated_at: 'original-update', last_message_at: 'original-message',
         pending_count: 2, pending_since: 'original-pending' },
       recipient: 'test-recipient', inboundId: 'in-1',
-      inboundAt: new Date(Date.now() - 15 * 3600000).toISOString(), decision,
+      inboundAt: new Date(Date.now() - (decision === 'preserve_waiting' ? 22 : 15) * 3600000).toISOString(), decision,
     };
     const writes: Array<{table: string; patch: any; filters: any[]}> = [];
     let claimError: any = null;
@@ -54,7 +55,7 @@ describe('preventive followup worker (isolated provider and database)', () => {
     expect(session.patch).toMatchObject({attention_status:'ai',assigned_to_user_id:null,pending_count:2,pending_since:'original-pending'});
     expect(session.filters).toEqual(expect.arrayContaining([['attention_status','human'],['updated_at','original-update'],['last_message_at','original-message']]));
   });
-  it('keeps the waiting advisor state intact at 23h (Instagram)',async()=>{
+  it('keeps the waiting advisor state intact at 22h (Instagram)',async()=>{
     const x=setup('preserve_waiting','instagram'); await x.deliver();
     expect(x.social.sendPreventiveFollowup).toHaveBeenCalledWith(expect.objectContaining({channel:'instagram',text:FOLLOWUP_TEXT}));
     expect(x.wa.sendText).not.toHaveBeenCalled();
