@@ -71,6 +71,34 @@ export class MetaSocialAiService {
     return true;
   }
 
+  // Only used by the preventive follow-up worker, after its durable claim
+  // and fresh customer-service-window check. The worker persists the message.
+  async sendPreventiveFollowup(input: {
+    companyId: string;
+    channel: 'instagram' | 'messenger';
+    recipientId: string;
+    text: string;
+  }): Promise<string> {
+    const { data, error } = await this.supabaseService.getClient()
+      .from('company_integrations')
+      .select('external_id,credentials_encrypted,config')
+      .eq('company_id', input.companyId).eq('provider', 'meta')
+      .eq('integration_type', input.channel).eq('status', 'active').maybeSingle();
+    if (error || !data) throw new Error('Integración social no disponible');
+    const providerMessageId = input.channel === 'instagram'
+      ? await this.sendInstagramText({
+          instagramId: data.external_id, recipientId: input.recipientId,
+          text: input.text, credentialsEncrypted: data.credentials_encrypted,
+          setupSource: data.config?.setup_source, apiVersion: data.config?.api_version,
+        })
+      : await this.sendMessengerText({
+          pageId: data.external_id, recipientId: input.recipientId,
+          text: input.text, credentialsEncrypted: data.credentials_encrypted,
+        });
+    if (!providerMessageId) throw new Error('Meta no devolvió identificador del mensaje');
+    return providerMessageId;
+  }
+
   async replyToMessenger(input: {
     companyId: string;
     pageId: string;
