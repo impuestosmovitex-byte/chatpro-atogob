@@ -1,5 +1,6 @@
 import { splitWhatsappInboundWebhookMessages } from './whatsapp-webhook-batch';
 import OpenAI, { toFile } from 'openai';
+import { EXPLICIT_FAREWELL, shouldCloseExplicitly } from './explicit-conversation-closure';
 import { activeTemporaryAutoReply } from './temporary-auto-reply';
 import {
   Body,
@@ -3450,7 +3451,13 @@ export class WhatsappWebhookController {
         return;
       }
 
-      session = await this.attachRecoveryContext(
+      let explicitClosure = shouldCloseExplicitly(profile.slug, session, input.text);
+      if (explicitClosure) {
+        session = await this.conversationMemoryService.getSessionById(session.id);
+        if (session.attentionStatus !== 'ai') return;
+        explicitClosure = shouldCloseExplicitly(profile.slug, session, input.text);
+      }
+      if (!explicitClosure) session = await this.attachRecoveryContext(
         session,
         profile.id,
         input.phone,
@@ -3460,7 +3467,7 @@ export class WhatsappWebhookController {
 
       try {
         const reply = (
-          await this.resolveReply(profile, session, input.text)
+          explicitClosure ? EXPLICIT_FAREWELL : await this.resolveReply(profile, session, input.text)
         ).trim();
 
         if (this.shouldSuppressExternalAutomationReply(reply)) {
@@ -3510,6 +3517,17 @@ export class WhatsappWebhookController {
         await this.conversationMemoryService.touchSession(
           session.id,
         );
+        if (explicitClosure) {
+          try {
+            await this.conversationMemoryService.finalizeExplicitAiClosure({
+              companyId:profile.id,sessionId:session.id,channel:'whatsapp',
+              customerMessage:input.text,inboundProviderId:input.incomingMessageId,
+              farewellProviderId:sentAiMessage15.messageId,
+            });
+          } catch (error) {
+            console.warn('[ChatPro][explicit-closure] farewell retained; close not confirmed');
+          }
+        }
       } catch (processingError) {
         console.error(
           `[ChatPro][reply-failover] Falló la respuesta automática de ${input.phone}:`,
