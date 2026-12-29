@@ -566,7 +566,9 @@ export class WhatsappWebhookController {
           await this.conversationMemoryService.resumeAiConversation(session.id, 'system');
         }
       }
-      const sent = await this.whatsappMessagingService.sendText(profile.id, phone, reply);
+      const sentAiMessage20 = await this.whatsappMessagingService.sendText(
+        profile.id, phone, reply,
+      );
       await this.conversationMemoryService.saveMessage({
         companyId: profile.id,
         sessionId: session.id,
@@ -574,7 +576,7 @@ export class WhatsappWebhookController {
         message: reply,
         sender: 'assistant',
         authorType: 'ai',
-        providerMessageId: sent.messageId,
+        providerMessageId: sentAiMessage20.messageId,
         aiResponse: reply,
         messageSource: 'temporary_auto_reply',
         sourceName: 'Aviso temporal de atención',
