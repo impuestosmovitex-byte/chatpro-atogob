@@ -20,7 +20,8 @@ describe('WhatsApp AI Meta delivery receipts', () => {
       (source.match(/await this\.whatsappMessagingService\.sendText\(/g) ?? []).length;
     // Outfit clarification moved after catalog validation; it still has
     // exactly one tracked Meta send and must preserve its delivery receipt.
-    expect(numberOfSendCalls).toBe(19);
+    // Includes the existing temporary company notice added in December.
+    expect(numberOfSendCalls).toBe(20);
     expect(count).toBe(numberOfSendCalls);
   });
 
