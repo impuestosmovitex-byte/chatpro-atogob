@@ -1616,6 +1616,43 @@ export class ConversationMemoryService {
     }
   }
 
+  // Close only after the farewell was accepted and persisted, and only if the
+  // same inbound/outbound pair is still current. Never override a human transfer.
+  async finalizeExplicitAiClosure(input: {
+    companyId: string; sessionId: string; channel: 'whatsapp' | 'instagram' | 'messenger';
+    customerMessage: string; inboundProviderId?: string | null; farewellProviderId: string | null;
+  }): Promise<boolean> {
+    if (!input.farewellProviderId) return false;
+    const db = this.supabaseService.getClient();
+    const sessions = input.channel === 'whatsapp' ? 'conversation_sessions' : 'social_conversation_sessions';
+    const messages = input.channel === 'whatsapp' ? 'conversations' : 'social_conversations';
+    const current = await db.from(sessions).select('id,attention_status,assigned_to_user_id,assigned_to_name,updated_at,last_message_at,pending_count')
+      .eq('company_id',input.companyId).eq('id',input.sessionId).eq('channel',input.channel).maybeSingle();
+    if (current.error) throw current.error;
+    const row = current.data;
+    if (!row || row.attention_status !== 'ai' || row.assigned_to_user_id || row.assigned_to_name || !row.updated_at || !row.last_message_at) return false;
+    const history = await db.from(messages).select('author_type,message,provider_message_id')
+      .eq('company_id',input.companyId).eq('session_id',input.sessionId)
+      .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(2);
+    if (history.error) throw history.error;
+    const [farewell,inbound] = history.data || [];
+    if (!farewell || !inbound || farewell.provider_message_id !== input.farewellProviderId ||
+        !['ai','assistant'].includes(farewell.author_type) || inbound.author_type !== 'customer' ||
+        inbound.message !== input.customerMessage ||
+        (input.inboundProviderId && inbound.provider_message_id !== input.inboundProviderId)) return false;
+    const now = new Date().toISOString();
+    let close = db.from(sessions).update({
+      attention_status:'closed',assigned_to_user_id:null,assigned_to_name:null,taken_at:null,
+      closed_at:now,updated_at:now,pending_count:0,pending_since:null,
+    }).eq('id',input.sessionId).eq('company_id',input.companyId).eq('channel',input.channel)
+      .eq('attention_status','ai').is('assigned_to_user_id',null)
+      .eq('updated_at',row.updated_at).eq('last_message_at',row.last_message_at);
+    close = row.pending_count == null ? close.is('pending_count',null) : close.eq('pending_count',row.pending_count);
+    const saved = await close.select('id').maybeSingle();
+    if (saved.error) throw saved.error;
+    return Boolean(saved.data);
+  }
+
   async closeConversation(
     sessionId: string,
     options: { allowCustomerLastWord?: boolean } = {},

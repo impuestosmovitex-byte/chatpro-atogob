@@ -55,6 +55,7 @@ describe('WhatsApp template replies: exact automation origin', () => {
 });
 
 function makeWebhookHarness(input?: {
+  slug?: string;
   automationKey?: string;
   eventKey?: string;
   buttonText?: string;
@@ -78,7 +79,9 @@ function makeWebhookHarness(input?: {
     findActiveIntegrationByExternalId: jest.fn(async () => ({ companyId })),
   };
   controller.conversationMemoryService = {
-    getCompanyProfileById: jest.fn(async () => ({ id: companyId })),
+    getCompanyProfileById: jest.fn(async () => ({ id: companyId, slug: input?.slug ?? 'tenant-one', settings: {} })),
+    getSessionById: jest.fn(async () => session),
+    finalizeExplicitAiClosure: jest.fn(async () => true),
     getOrCreateSessionByCompanyId: jest.fn(async () => session),
     saveMessage: jest.fn(async () => 'saved'),
     touchSession: jest.fn(async () => undefined),
@@ -305,5 +308,23 @@ describe('Template button resolver uses the tenant and exact binding', () => {
     )).toEqual(expect.objectContaining({
       action: 'request_human_agent',
     }));
+  });
+});
+
+describe('Explicit decline before the menu',()=>{
+  it('sends one farewell and closes the reported typo after saving the provider ID',async()=>{
+    const {controller}=makeWebhookHarness({slug:'atogob'});
+    await controller.processIncomingText({...inbound,replyToProviderMessageId:null,text:'No muchas gracias no es toy interesado'});
+    expect(controller.resolveReply).not.toHaveBeenCalled();
+    expect(controller.whatsappMessagingService.sendText).toHaveBeenCalledTimes(1);
+    expect(controller.whatsappMessagingService.sendText).toHaveBeenCalledWith('tenant-one','test-customer',expect.stringContaining('excelente día'));
+    expect(controller.conversationMemoryService.finalizeExplicitAiClosure).toHaveBeenCalledWith(expect.objectContaining({inboundProviderId:'inbound-id',farewellProviderId:'out-1'}));
+    expect(controller.conversationMemoryService.saveMessage.mock.invocationCallOrder[1]).toBeLessThan(controller.conversationMemoryService.finalizeExplicitAiClosure.mock.invocationCallOrder[0]);
+  });
+  it('does not claim a closure when the customer asks a different question',async()=>{
+    const {controller}=makeWebhookHarness({slug:'atogob'});
+    await controller.processIncomingText({...inbound,replyToProviderMessageId:null,text:'No me interesa ese vestido, quiero una falda'});
+    expect(controller.resolveReply).toHaveBeenCalled();
+    expect(controller.conversationMemoryService.finalizeExplicitAiClosure).not.toHaveBeenCalled();
   });
 });

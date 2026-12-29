@@ -1,3 +1,4 @@
+import { EXPLICIT_FAREWELL, shouldCloseExplicitly } from './explicit-conversation-closure';
 import { Injectable } from '@nestjs/common';
 import OpenAI from 'openai';
 import { activeTemporaryAutoReply } from './temporary-auto-reply';
@@ -155,8 +156,9 @@ export class MetaSocialAiService {
       );
     }
 
+    const explicitClosure = shouldCloseExplicitly(profile.slug, commercialSession, input.customerMessage);
     const reply = (
-      await this.chatAgentService.reply(
+      explicitClosure ? EXPLICIT_FAREWELL : await this.chatAgentService.reply(
         profile,
         commercialSession,
         input.customerMessage,
@@ -226,6 +228,17 @@ export class MetaSocialAiService {
       );
     }
 
+    if (explicitClosure) {
+      try {
+        await this.conversationMemoryService.finalizeExplicitAiClosure({
+          companyId:input.companyId,sessionId:input.sessionId,channel:'messenger',
+          customerMessage:input.customerMessage,farewellProviderId:providerMessageId,
+        });
+      } catch (error) {
+        console.warn('[ChatPro][explicit-closure] farewell retained; close not confirmed');
+      }
+    }
+
     console.log(
       `[ChatPro][Messenger] cerebro comercial respondió session=${input.sessionId}`,
     );
@@ -290,8 +303,9 @@ export class MetaSocialAiService {
       );
     }
 
+    const explicitClosure = shouldCloseExplicitly(profile.slug, commercialSession, input.customerMessage);
     const reply = (
-      await this.chatAgentService.reply(
+      explicitClosure ? EXPLICIT_FAREWELL : await this.chatAgentService.reply(
         profile,
         commercialSession,
         input.customerMessage,
@@ -361,6 +375,17 @@ export class MetaSocialAiService {
       throw new Error(
         `No se pudo actualizar la sesión de Instagram después de responder: ${updateError.message}`,
       );
+    }
+
+    if (explicitClosure) {
+      try {
+        await this.conversationMemoryService.finalizeExplicitAiClosure({
+          companyId:input.companyId,sessionId:input.sessionId,channel:'instagram',
+          customerMessage:input.customerMessage,farewellProviderId:providerMessageId,
+        });
+      } catch (error) {
+        console.warn('[ChatPro][explicit-closure] farewell retained; close not confirmed');
+      }
     }
 
     console.log(
