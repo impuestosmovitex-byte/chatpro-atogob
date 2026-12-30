@@ -111,6 +111,7 @@ export async function GET(request: NextRequest) {
 
     if (!sessionId && mode !== 'transfer-targets') {
       target.searchParams.set('status', status);
+      target.searchParams.set('order', request.nextUrl.searchParams.get('order') ?? 'company');
       target.searchParams.set('limit', limit);
       target.searchParams.set('offset', offset);
       target.searchParams.set(
