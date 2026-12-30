@@ -673,8 +673,11 @@ export class InboxController {
         );
 
     const channel=socialConversation?String(conversation.session.context.channel):'whatsapp';
-    const {data,error}=await this.supabaseService.getClient().rpc('mw1_claim_specific',{p_company:profile.id,p_user:advisor.userId,p_name:advisor.fullName,p_session:sessionId,p_channel:channel,p_expected:conversation.session.attentionStatus,p_owner:conversation.session.assignedToUserId,p_override:actor.isFullAccess});
-    if(error||data!==true) throw new BadRequestException('Capacidad completa o conversación modificada. Termina o deja en espera una atención antes de tomar otra.');
+    const {data,error}=await this.supabaseService.getClient().rpc('mw1_claim_manual',{p_company:profile.id,p_user:advisor.userId,p_name:advisor.fullName,p_session:sessionId,p_channel:channel,p_expected:conversation.session.attentionStatus,p_owner:conversation.session.assignedToUserId});
+    if(error) throw new BadRequestException('No se pudo tomar la conversación. Actualiza la bandeja e inténtalo de nuevo.');
+    if(data==='forbidden') throw new ForbiddenException('No tienes permiso para tomar esta conversación.');
+    if(data==='full') throw new BadRequestException('Ya utilizaste tus cupos de atención y los 3 cupos manuales adicionales. Finaliza o deja en espera un chat antes de tomar otro.');
+    if(data!=='normal'&&data!=='reserve') throw new BadRequestException('La conversación cambió de estado. Actualiza la bandeja e inténtalo de nuevo.');
     await this.conversationMemoryService.recordQueueAssignment(profile.id,sessionId,channel,advisor);
     return {ok:true,session:socialConversation?(await this.metaSocialInboxService.getConversation(companyInfo,sessionId,'','','20'))?.session:await this.conversationMemoryService.getSessionById(sessionId)};
   }
