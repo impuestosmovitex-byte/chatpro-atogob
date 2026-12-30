@@ -2055,6 +2055,7 @@ export class ConversationMemoryService {
       search?: string;
       advisorUserId?: string;
       queueIds?: string[];
+      order?: string;
       visibility?: {
         isFullAccess: boolean;
         userId: string;
@@ -2214,8 +2215,7 @@ export class ConversationMemoryService {
 
       if (
         visibility &&
-        !visibility.isFullAccess &&
-        !searchText
+        !visibility.isFullAccess
       ) {
         const conditions: string[] = [];
 
@@ -2269,7 +2269,7 @@ export class ConversationMemoryService {
         }
 
         if (!conditions.length) {
-          filtered = filtered.eq('id', '__no_visible_sessions__');
+          filtered = filtered.eq('id', '00000000-0000-0000-0000-000000000000');
         } else {
           filtered = filtered.or(conditions.join(','));
         }
@@ -2318,7 +2318,8 @@ export class ConversationMemoryService {
           .limit(1, { referencedTable: 'last_customer' })
           .eq('pending_count', 0),
       )
-        .order('last_message_at', { ascending: false })
+        .order('last_message_at', { ascending: options.order==='oldest' })
+        .order('id',{ascending:true})
         .range(offset, offset + recentPageSize);
 
       const { data: recentRows, error: recentError } = await recentQuery;
