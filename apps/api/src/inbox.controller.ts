@@ -94,7 +94,7 @@ export class InboxController {
 
     const queueSettings = readQueueSettings(profile.settings?.inbox_queue);
     const candidateSettings = order==='recent'?{...queueSettings,mode:'recent' as const,prioritizeExpiry:false}:order==='oldest'?{...queueSettings,mode:'fifo' as const,prioritizeExpiry:false}:order==='expiry'?{...queueSettings,mode:'fifo' as const,prioritizeExpiry:true}:queueSettings;
-    const [queueRows,workloadResult,settings]=await Promise.all([
+    const [queueRows,settings,workloadResult]=await Promise.all([
       this.loadQueueRows(profile.id,candidateSettings),
       this.getAiTakeSettings(profile.id),
       actor.userId?this.supabaseService.getClient().rpc('mw1_workload',{p_company:profile.id,p_user:actor.userId,p_limit:queueSettings.activeLimit,p_idle:queueSettings.idleMinutes}):Promise.resolve({data:[],error:null})
