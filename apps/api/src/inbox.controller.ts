@@ -269,7 +269,7 @@ export class InboxController {
     const conversation=social??await this.conversationMemoryService.getInboxConversation(profile.slug,sessionId,'','','20');
     this.assertManageOwn(actor,conversation.session,'inbox.reply');
     const advisor=actor.userId?actor:await this.resolveBootstrapOwner(profile.id);
-    const channel=social?String(conversation.session.channel):'whatsapp';
+    const channel=social?String(conversation.session.context.channel):'whatsapp';
     const {data,error}=await this.supabaseService.getClient().rpc('mw1_save_attention_tag',{p_company:profile.id,p_user:advisor.userId,p_session:sessionId,p_channel:channel,p_tag:tag,p_supervisor:actor.isFullAccess});
     if(error||data!==true) throw new BadRequestException('No se pudo guardar la etiqueta; verifica que la conversación esté asignada.');
     return {ok:true,tag};
@@ -672,7 +672,7 @@ export class InboxController {
           conversation.company.id,
         );
 
-    const channel=socialConversation?String(conversation.session.channel):'whatsapp';
+    const channel=socialConversation?String(conversation.session.context.channel):'whatsapp';
     const {data,error}=await this.supabaseService.getClient().rpc('mw1_claim_specific',{p_company:profile.id,p_user:advisor.userId,p_name:advisor.fullName,p_session:sessionId,p_channel:channel,p_expected:conversation.session.attentionStatus,p_owner:conversation.session.assignedToUserId,p_override:actor.isFullAccess});
     if(error||data!==true) throw new BadRequestException('Capacidad completa o conversación modificada. Termina o deja en espera una atención antes de tomar otra.');
     await this.conversationMemoryService.recordQueueAssignment(profile.id,sessionId,channel,advisor);
