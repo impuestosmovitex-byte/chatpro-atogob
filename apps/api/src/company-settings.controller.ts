@@ -1,3 +1,4 @@
+import { readQueueSettings } from './inbox-queue';
 
 import {
   BadRequestException,
@@ -90,6 +91,7 @@ type SettingsBody = {
   cartRecovery?: unknown;
   shippingTracking?: unknown;
   closingOffers?: unknown;
+  inboxQueue?: unknown;
 };
 
 function optionalText(value: unknown): string | undefined {
@@ -499,6 +501,7 @@ export class CompanySettingsController {
         cartRecovery: body?.cartRecovery,
         shippingTracking: body?.shippingTracking,
         closingOffers: body?.closingOffers,
+        inboxQueue: body?.inboxQueue,
       });
 
     return {
@@ -534,6 +537,7 @@ export class CompanySettingsController {
     const configuredTone = profile.settings.ai_tone;
 
     return {
+      inboxQueue: readQueueSettings(profile.settings.inbox_queue),
       assistantName: profile.assistantName ?? '',
       tone:
         typeof configuredTone === 'string' && configuredTone.trim()

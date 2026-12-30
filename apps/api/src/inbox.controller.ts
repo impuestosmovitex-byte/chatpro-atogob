@@ -1,3 +1,4 @@
+import { canClaimNext, queueIdsFor, readQueueSettings, type QueueRow } from './inbox-queue';
 import {
   BadRequestException,
   Body,
@@ -90,6 +91,12 @@ export class InboxController {
       profile.id,
     );
 
+    const queueSettings = readQueueSettings(profile.settings?.inbox_queue);
+    const queueRows = status === 'ai' ? [] : await this.loadQueueRows(profile.id, queueSettings);
+    const queueById = new Map(queueRows.map((row,index)=>[row.session_id,{row,rank:index}]));
+    const waQueueIds = queueIdsFor(queueRows,'whatsapp',status,advisor,Number(offset),Number(limit));
+    const socialQueueIds = queueIdsFor(queueRows,'social',status,advisor,Number(offset),Number(limit));
+
     // Permissions are verified first. These four read-only queries are
     // independent: running them concurrently avoids serial round trips
     // each time a company refreshes the unified inbox.
@@ -104,6 +111,7 @@ export class InboxController {
             offset: Number(offset),
             search,
             advisorUserId: advisor,
+            queueIds: waQueueIds,
           },
         ),
         this.metaSocialInboxService.listSessions(profile.id, {
@@ -111,6 +119,7 @@ export class InboxController {
           limit: Number(limit),
           search,
           advisorUserId: advisor,
+          queueIds: socialQueueIds,
         }),
         includeAutomations === 'false'
           ? Promise.resolve([])
@@ -145,6 +154,9 @@ export class InboxController {
 
         return {
           ...session,
+          queueWaitSince: restricted ? null : queueById.get(session.id)?.row.wait_since ?? null,
+          queueUrgent: !restricted && queueById.get(session.id)?.row.urgent === true,
+          queueRank: restricted ? null : queueById.get(session.id)?.rank ?? null,
           ...takeAvailability,
           restricted,
           contact: restricted
@@ -175,8 +187,53 @@ export class InboxController {
             total + Math.max(0, session.pendingCount),
           0,
         ),
-      sessions,
+      sessions: sessions.sort((a,b)=>{
+        const ar=a.queueRank,br=b.queueRank;
+        if(ar!==null||br!==null) return (ar??Number.MAX_SAFE_INTEGER)-(br??Number.MAX_SAFE_INTEGER);
+        return Date.parse(b.lastMessageAt)-Date.parse(a.lastMessageAt);
+      }),
+      queueSettings,
+      canTakeNext: canClaimNext(actor,queueSettings),
     };
+  }
+
+  private async loadQueueRows(companyId:string, config:ReturnType<typeof readQueueSettings>):Promise<QueueRow[]> {
+    try {
+      const {data,error}=await this.supabaseService.getClient().rpc('mw1_inbox_queue_candidates',{p_company:companyId,p_mode:config.mode,p_expiry:config.prioritizeExpiry});
+      if(error) throw new Error(error.message);
+      return (data??[]) as QueueRow[];
+    } catch(error) {
+      // During a rolling deployment the normal inbox remains usable.
+      console.warn('[MW1][queue] No se pudo recuperar prioridad',error);
+      return [];
+    }
+  }
+
+  @Post('take-next')
+  @HttpCode(200)
+  async takeNextConversation(
+    @Headers('x-chatpro-inbox-key') key = '',
+    @Headers('x-chatpro-session-type') sessionType = '',
+    @Headers('x-chatpro-user-id') userId = '',
+    @Headers('x-chatpro-user-name') fullName = '',
+    @Headers('x-chatpro-company-id') headerCompanyId = '',
+    @Headers('x-chatpro-role-key') roleKey = '',
+    @Query('company') company = '',
+  ) {
+    this.authorize(key);
+    const profile=await this.conversationMemoryService.getCompanyProfile(this.requiredCompany(company));
+    const actor=await this.actor(sessionType,userId,fullName,headerCompanyId,roleKey,profile.id);
+    const config=readQueueSettings(profile.settings?.inbox_queue);
+    if(!canClaimNext(actor,config)) throw new ForbiddenException('No tienes permiso para tomar la siguiente conversación.');
+    const advisor=actor.userId?{userId:actor.userId,fullName:actor.fullName}:await this.resolveBootstrapOwner(profile.id);
+    const {data,error}=await this.supabaseService.getClient().rpc('mw1_claim_next_conversation',{
+      p_company:profile.id,p_user:advisor.userId,p_name:advisor.fullName,p_mode:config.mode,p_expiry:config.prioritizeExpiry
+    });
+    if(error) throw new BadRequestException('No se pudo tomar la siguiente conversación: '+error.message);
+    const row=data?.[0];
+    if(!row?.session_id) return {ok:true,sessionId:null};
+    await this.conversationMemoryService.recordQueueAssignment(profile.id,row.session_id,row.channel,advisor);
+    return {ok:true,sessionId:row.session_id,channel:row.channel};
   }
 
   @Get('transfer-targets')
@@ -584,6 +641,7 @@ export class InboxController {
             companyInfo,
             sessionId,
             advisor,
+            conversation.session,
           ),
       };
     }
@@ -594,6 +652,7 @@ export class InboxController {
         await this.conversationMemoryService.takeConversation(
           sessionId,
           advisor,
+          conversation.session,
         ),
     };
   }

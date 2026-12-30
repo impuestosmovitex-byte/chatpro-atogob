@@ -12,6 +12,7 @@ type SessionResponse = {
 };
 
 const cards = [
+  {title:'Cola de atención',description:'Orden de llegada, vencimiento y asignación del siguiente chat.',icon:'⇅',href:'/configuracion/cola-atencion'},
   {
     title: 'Empresa e identidad',
     description:

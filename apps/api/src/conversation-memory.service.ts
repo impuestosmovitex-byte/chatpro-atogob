@@ -1,3 +1,4 @@
+import { readQueueSettings } from './inbox-queue';
 import { formatConfiguredSupportHours, type SupportHoursRow } from './support-hours-message';
 import {
   readHandoffNotices,
@@ -261,10 +262,12 @@ export class ConversationMemoryService {
       cartRecovery?: unknown;
       shippingTracking?: unknown;
       closingOffers?: unknown;
+      inboxQueue?: unknown;
     },
   ): Promise<CompanyProfile> {
     const profile = await this.getCompanyProfile(companySlug);
     const nextSettings: JsonObject = { ...profile.settings };
+    if(input.inboxQueue!==undefined) nextSettings.inbox_queue=readQueueSettings(input.inboxQueue);
 
     if (input.tone !== undefined) {
       const tone = input.tone.trim();
@@ -1564,6 +1567,7 @@ export class ConversationMemoryService {
   async takeConversation(
     sessionId: string,
     advisor: { userId: string; fullName: string },
+    expected?: ConversationSession,
   ): Promise<ConversationSession> {
     const userId = advisor.userId.trim();
     const name = advisor.fullName.trim();
@@ -1571,7 +1575,14 @@ export class ConversationMemoryService {
     const now = new Date().toISOString();
 
     const session = await this.getSessionById(sessionId);
-
+    if(expected){
+      let query=this.supabaseService.getClient().from('conversation_sessions')
+        .update({attention_status:'human',assigned_to_user_id:userId,assigned_to_name:name,taken_at:now,closed_at:null,updated_at:now})
+        .eq('id',sessionId).eq('company_id',expected.companyId).eq('attention_status',expected.attentionStatus);
+      query=expected.assignedToUserId?query.eq('assigned_to_user_id',expected.assignedToUserId):query.is('assigned_to_user_id',null);
+      const {data,error}=await query.select('id').maybeSingle();
+      if(error||!data) throw new Error('La conversación cambió de estado o ya fue tomada por otro asesor. Actualiza la bandeja.');
+    }
     await this.conversationEventsService.record({
       companyId: session.companyId,
       sessionId: session.id,
@@ -1582,6 +1593,7 @@ export class ConversationMemoryService {
       advisorName: name,
     });
 
+    if(expected) return this.getSessionById(sessionId);
     return this.updateAttention(sessionId, {
       attention_status: 'human',
       assigned_to_user_id: userId,
@@ -1589,6 +1601,17 @@ export class ConversationMemoryService {
       taken_at: now,
       closed_at: null,
     });
+  }
+
+  async recordQueueAssignment(companyId:string,sessionId:string,channel:string,advisor:{userId:string;fullName:string}):Promise<void>{
+    try {
+      const social=channel!=='whatsapp';
+      const {data}=await this.supabaseService.getClient().from(social?'social_conversation_sessions':'conversation_sessions')
+        .select(social?'external_customer_id':'customer_phone').eq('company_id',companyId).eq('id',sessionId).maybeSingle();
+      const row=data as Record<string,unknown>|null;
+      if(!row) return;
+      await this.conversationEventsService.record({companyId,sessionId,customerPhone:String(social?row.external_customer_id:row.customer_phone),eventType:'human_handoff_assigned',eventSource:'advisor',advisorUserId:advisor.userId,advisorName:advisor.fullName,metadata:{source:'take_next',channel}});
+    } catch(error){ console.error('[MW1][queue] Asignación confirmada; no se pudo registrar el evento',error); }
   }
 
   private async assertConversationCanClose(
@@ -2025,6 +2048,7 @@ export class ConversationMemoryService {
       offset?: number;
       search?: string;
       advisorUserId?: string;
+      queueIds?: string[];
       visibility?: {
         isFullAccess: boolean;
         userId: string;
@@ -2256,7 +2280,7 @@ export class ConversationMemoryService {
         .eq('last_customer.sender', 'customer')
         .order('created_at', { ascending: false, referencedTable: 'last_customer' })
         .limit(1, { referencedTable: 'last_customer' })
-        .gt('pending_count', 0),
+        .or(options.queueIds?.length ? `pending_count.gt.0,id.in.(${options.queueIds.join(',')})` : 'pending_count.gt.0'),
     )
       .order('last_message_at', { ascending: false });
 
@@ -2390,7 +2414,7 @@ export class ConversationMemoryService {
         sessions: [],
         hasMore,
         nextOffset: offset + recentSessions.length,
-        pendingTotal: pendingSessions.length,
+        pendingTotal: pendingSessions.filter(session=>session.pendingCount>0).length,
       };
     }
 
@@ -2434,7 +2458,7 @@ export class ConversationMemoryService {
       })),
       hasMore,
       nextOffset: offset + recentSessions.length,
-      pendingTotal: pendingSessions.length,
+      pendingTotal: pendingSessions.filter(session=>session.pendingCount>0).length,
     };
   }
 
