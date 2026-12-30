@@ -1314,6 +1314,7 @@ export default function Home() {
   const [canTakeNext,setCanTakeNext]=useState(false);
   const [takingNext,setTakingNext]=useState(false);
   const [replies,setReplies]=useState<ReplyAlert[]>([]);
+  const replyFloor=useRef(Date.now()-15*60_000);
   const openedReplies=useRef(new Map<string,number>());
   const [queueNote,setQueueNote]=useState('');
   const [showOrder,setShowOrder]=useState(false);
@@ -1729,7 +1730,7 @@ export default function Home() {
         const own=data.personalReplies;
         const active=activeSessionIdRef.current;
         for(const r of own) if(r.id===active) openedReplies.current.set(r.id,Date.parse(r.at));
-        setReplies(own.filter(r=>r.id!==active&&Date.parse(r.at)>(openedReplies.current.get(r.id)??0)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)));
+        setReplies(own.filter(r=>r.id!==active&&Date.parse(r.at)>(openedReplies.current.get(r.id)??replyFloor.current)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)));
       }
       if(data.queueSettings) setQueueSettings(data.queueSettings);
       setCanTakeNext(data.canTakeNext===true);
@@ -2257,6 +2258,8 @@ export default function Home() {
         stickToBottomRef.current = true;
         autoScrollSessionRef.current = "";
 
+        setReplies(list=>list.filter(r=>r.id!==sessionId));
+        openedReplies.current.set(sessionId,Date.parse(session.lastCustomerMessageAt||'')||Date.now());
         setMessage(conversationDraftsRef.current[sessionId] ?? "");
         setQuickReplyOpen(false);
         setActionMessage("");
@@ -4505,6 +4508,7 @@ export default function Home() {
       if(aa!==bb) return aa?-1:1;
       if(!aa) return recent;
       if(queueSettings.prioritizeExpiry&&Boolean(a.queueUrgent)!==Boolean(b.queueUrgent)) return a.queueUrgent?-1:1;
+      if((a.queueRank!=null)!==(b.queueRank!=null))return a.queueRank!=null?-1:1;
       if(a.queueRank!=null&&b.queueRank!=null)return a.queueRank-b.queueRank;
       if(queueSettings.mode==='recent') return recent;
       return (Date.parse(queueWaitingSince(a)||a.lastMessageAt)-Date.parse(queueWaitingSince(b)||b.lastMessageAt))||recent;
@@ -4514,7 +4518,7 @@ export default function Home() {
   const replySession=replyTarget?sessions.find(s=>s.id===replyTarget.id&&!s.restricted):null;
   const nextControl=(inside:boolean)=> replyTarget||canTakeNext&&queueSettings.takeNextEnabled ? (
     <button className="mw-next" type="button" disabled={takingNext||actionLoading||loadingChat} onClick={()=>void goNext()} aria-label={replyTarget?'Abrir respuesta de cliente':'Tomar siguiente conversación'}>
-      {takingNext?'Abriendo…':replyTarget?'Respuestas ('+replies.length+')':inside?'Siguiente →':'Iniciar →'}
+      {takingNext?'Abriendo…':replyTarget?'Volver ('+replies.length+')':inside?'Siguiente →':'Iniciar →'}
     </button>):null;
   const visibleConversationCount = displayedSessions.length;
 
@@ -5541,13 +5545,9 @@ export default function Home() {
                   </div>
                 </header>
 
-                {selectedWindow ? (
-                  <div className={`service-window-banner ${selectedWindow.tone}`} role="status">
-                    <strong>{selectedWindow.label}</strong>
-                    <span>{selectedWindow.detail}</span>
-                  </div>
-                ) : null}
-
+                <div className="mw-context">
+                  {selectedWindow?<details key={'clock'+selected.session.id} className={'service-window-badge '+selectedWindow.tone}><summary>{selectedWindow.label}</summary>{selectedWindow.detail}</details>:null}
+                  <div role="status" aria-live="polite">{replyTarget?<button type="button" disabled={takingNext||loadingChat} onClick={()=>void goNext()}>{replySession?customerLabel(replySession.customerPhone,replySession.contact):'Un cliente'} respondió · Abrir →</button>:null}</div>
                 {(() => {
                   const handoff = readHandoff(selected.session.context);
 
