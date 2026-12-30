@@ -1,0 +1,51 @@
+import { ASK_BEFORE_HANDOFF, humanRequestKind, simpleTrackingQuestion, uniqueRecentOrder } from './resolve-before-handoff';
+import { ChatAgentService } from './chat-agent.service';
+import { WhatsappWebhookController } from './whatsapp-webhook.controller';
+describe('resolve before transferring in every tenant',()=>{
+  it('asks once, respects a repeat and does not confuse business questions with human requests',async()=>{
+    expect(humanRequestKind('Quiero hablar con un asesor')).toBe('generic');
+    expect(humanRequestKind('Prefiero hablar con una asesora')).toBe('insist');
+    expect(humanRequestKind('No quiero un asesor, necesito mi guía')).toBe('none');
+    expect(humanRequestKind('Quiero un asesor para consultar un pedido')).toBe('none');
+    const session:any={id:'s',companyId:'a',attentionStatus:'ai',context:{}};
+    const service:any=Object.create(ChatAgentService.prototype);
+    const requestHumanAttention=jest.fn(async()=>({...session,attentionStatus:'waiting'}));
+    service.humanAttentionMessage=()=> 'Te transfiero';
+    service.agentSessionRuntimeService={getSessionById:jest.fn(async()=>session),updateSession:jest.fn(async(_id,patch)=>Object.assign(session,patch)),requestHumanAttention};
+    expect(await service.offerAiBeforeHuman({id:'b'},session,'Asesor')).toBeNull();
+    expect(await service.offerAiBeforeHuman({id:'a'},session,'Asesor')).toBe(ASK_BEFORE_HANDOFF);
+    expect(requestHumanAttention).not.toHaveBeenCalled();
+    expect(await service.offerAiBeforeHuman({id:'a'},session,'Necesito saber dónde está mi pedido')).toBeNull();
+    expect(await service.offerAiBeforeHuman({id:'a'},session,'Asesor')).toBe('Te transfiero');
+    expect(requestHumanAttention).toHaveBeenCalledTimes(1);
+  });
+  it('recognizes ordinary tracking but not complaints, new orders or explicit identifiers',()=>{
+    expect(simpleTrackingQuestion('¿Dónde está mi pedido?')).toBe(true);
+    expect(simpleTrackingQuestion('Quiero rastrear mi pedido')).toBe(true);
+    expect(simpleTrackingQuestion('No me llegó el pedido, tengo un problema con la guía')).toBe(false);
+    expect(simpleTrackingQuestion('Guía pedido #12345')).toBe(false);
+    expect(uniqueRecentOrder([{payload:{order_number:'#12345'}},{payload:{order_number:'12345'}}])).toBe('12345');
+    expect(uniqueRecentOrder([{payload:{order_number:'#12345'}},{payload:{order_number:'#54321'}}])).toBeNull();
+    expect(uniqueRecentOrder([{payload:{}}])).toBeNull();
+  });
+  it.each(['tenant-a','tenant-b'])('revalidates the actual recent order using company and WhatsApp for %s',async companyId=>{
+    const session:any={id:'s',companyId,customerPhone:'573001234567',attentionStatus:'ai',context:{}};
+    const ctrl:any=Object.create(WhatsappWebhookController.prototype);
+    const order={id:'order',name:'#12345',tracking:[{number:'123',url:'https://example.com/track'}]};
+    const lookup=jest.fn(async()=>({ok:true,found:true,orders:[order]}));
+    ctrl.customerOrderService={lookup};
+    ctrl.automationRuntimeService={findRecentSentShipmentOrder:jest.fn(async()=> '12345')};
+    ctrl.conversationMemoryService={getSessionById:jest.fn(async()=>session),updateSession:jest.fn(async()=>session)};
+    ctrl.formatOrderLookupReply=jest.fn(async()=> 'Tu guía es 123 https://example.com/track');
+    expect(await ctrl.tryRecentShipmentReply({id:companyId},session,'Quiero rastrear mi pedido')).toContain('123');
+    expect(lookup).toHaveBeenCalledWith(companyId,{orderReference:'12345',email:'',phone:'573001234567'});
+    expect(ctrl.automationRuntimeService.findRecentSentShipmentOrder).toHaveBeenCalledWith(companyId,'573001234567');
+    expect(ctrl.formatOrderLookupReply).toHaveBeenCalledWith(order,session,'Quiero rastrear mi pedido');
+    lookup.mockResolvedValueOnce({ok:true,found:false,orders:[]});
+    expect(await ctrl.tryRecentShipmentReply({id:companyId},session,'Rastrear pedido')).toBeNull();
+    expect(ctrl.formatOrderLookupReply).toHaveBeenCalledTimes(1);
+    expect(await ctrl.tryRecentShipmentReply({id:'different'},session,'Rastrear pedido')).toBeNull();
+    expect(await ctrl.tryRecentShipmentReply({id:companyId},{...session,attentionStatus:'waiting'},'Rastrear pedido')).toBeNull();
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+});

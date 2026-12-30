@@ -1,3 +1,4 @@
+import { uniqueRecentOrder } from './resolve-before-handoff';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { SupabaseService } from './supabase.service';
 
@@ -141,6 +142,24 @@ export class AutomationRuntimeService {
       automationKey: this.text(data.automation_key),
       payload: this.object(data.payload),
     };
+  }
+
+  async findRecentSentShipmentOrder(companyId: string, recipient: string): Promise<string | null> {
+    // Exact tenant and recipient; never use a phone suffix or a different
+    // company's execution. Only successful tracking notifications.
+    if (!companyId || !/^\d{10,15}$/.test(recipient)) return null;
+    const { data, error } = await this.supabaseService.getClient()
+      .from('automation_executions')
+      .select('payload')
+      .eq('company_id', companyId)
+      .eq('recipient', recipient)
+      .eq('channel', 'whatsapp')
+      .eq('automation_key', 'fulfillment_created')
+      .eq('status', 'sent')
+      .gte('sent_at', new Date(Date.now() - 48 * 3600_000).toISOString())
+      .order('sent_at', { ascending: false }).limit(20);
+    if (error) return null;
+    return uniqueRecentOrder(data ?? []);
   }
 
   async listDashboard(companyId: string) {
