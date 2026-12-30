@@ -2666,7 +2666,7 @@ export default function Home() {
 
       if (!response.ok || !data.ok) {
         throw new Error(
-          data.error || data.message || "No se pudo completar la acción.",
+          data.message || data.error || "No se pudo completar la acción.",
         );
       }
 
@@ -5054,7 +5054,7 @@ export default function Home() {
             </div>
 
             <div className="mw-workload">
-              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong>{activeCount}/{queueSettings.activeLimit} activos</strong><select aria-label="Filtrar por etiqueta" value={attentionFilter} onChange={e=>setAttentionFilter(e.target.value)} style={{maxWidth:'60%',fontSize:12}}><option value="">Etiquetas</option>{[...new Set([...queueSettings.attentionTags,...tagDefinitions.map(t=>t.name)])].map(t=><option key={t} value={t}>{t}{workload.some(r=>r.attention_tag===t)?' ('+workload.filter(r=>r.attention_tag===t).length+')':''}</option>)}</select></div>
+              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong title={`${queueSettings.activeLimit} cupos automáticos + 3 manuales de excepción`}>{activeCount}/{queueSettings.activeLimit+3} activos</strong><select aria-label="Filtrar por etiqueta" value={attentionFilter} onChange={e=>setAttentionFilter(e.target.value)} style={{maxWidth:'60%',fontSize:12}}><option value="">Etiquetas</option>{[...new Set([...queueSettings.attentionTags,...tagDefinitions.map(t=>t.name)])].map(t=><option key={t} value={t}>{t}{workload.some(r=>r.attention_tag===t)?' ('+workload.filter(r=>r.attention_tag===t).length+')':''}</option>)}</select></div>
               <div className="mw-worktabs">{([{key:'active',name:'Activos '+activeCount},{key:'waiting_customer',name:'Espera '+waitingCount},{key:'pending',name:'Pend. '+ownPendingCount},{key:'mine',name:'Mis chats'},{key:'all',name:'Todos'}] as const).map(t=><button key={t.key} type="button" aria-pressed={workTab===t.key} onClick={()=>{setWorkTab(t.key);setFilter('all');setAdvisorFilter('');setUnreadOnly(false);setCategoryFilter('all')}}>{t.name}</button>)}</div>
             </div>
             {showOrder&&filter==='all'&&!unreadOnly ? <label style={{display:'flex',alignItems:'center',gap:8,margin:'0 12px 8px',fontSize:12}}>Orden <select value={allOrder} onChange={e=>setAllOrder(e.target.value==='recent'?'recent':'company')} aria-label="Orden de la bandeja"><option value="company">Cola de la empresa</option><option value="recent">Más recientes</option></select></label>:null}
