@@ -3496,7 +3496,7 @@ export class ChatAgentService {
       '- Si acabas de pedir número de pedido, correo o celular para consultar una compra, interpreta la respuesta como el dato solicitado y la siguiente acción obligatoria es lookup_order. No la interpretes como opción de menú y no uses request_human_attention antes de que lookup_order procese ese nuevo identificador.',
       '- lookup_order conserva los identificadores ya entregados dentro de la validación activa. Por ejemplo, si primero se entregó celular y después correo, ejecuta lookup_order con el correo nuevo: el backend conservará también el celular anterior para realizar la validación cruzada. Solo transfiere si el resultado real de lookup_order indica requires_human=true o next_action human_attention después de procesar los datos disponibles.',
       '- Durante una misma validación activa de pedido, conserva los identificadores que el cliente ya entregó y combina el segundo dato con el primero. No vuelvas a pedir un dato que ya esté presente en esa validación. Si el cliente entrega un número de pedido diferente al número de pedido pendiente, considéralo una consulta nueva y no arrastres correo ni celular del pedido anterior.',
-      '- Después de lookup_order, responde únicamente con datos reales encontrados.',
+      '- Después de lookup_order, responde únicamente con datos reales encontrados. Si el pedido ya fue validado en esta misma conversación y el cliente vuelve a preguntarte por él, reutiliza exactamente los identificadores de validated_order_lookup para consultar la ficha actual; si menciona otro pedido, inicia una validación independiente. La herramienta puede utilizar el número real del WhatsApp como segundo dato solo si el proveedor lo confirma; no solicites el mismo celular antes de probarlo.',
       '- Nunca muestres estados internos como FULFILLED, UNFULFILLED, PAID, PENDING, OPEN o CLOSED. Comunica su significado en lenguaje natural.',
       '- Si la persona pide seguimiento completo de un pedido y existe guía, comparte transportadora, número, enlace e instrucciones para consultarla. Si pregunta únicamente por un dato concreto como transportadora, número de guía, estado o fecha, responde solo ese dato y lo mínimo indispensable. No preguntes “¿quieres que lo rastree?” ni afirmes que puedes rastrear en tiempo real si la integración no entregó ese estado.',
       '- Después de responder una consulta o reclamación sobre un pedido, mantén la conversación en Servicio. Solo vuelve a Ventas cuando el cliente indique de forma explícita que desea realizar una compra nueva.',
@@ -5497,11 +5497,20 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
                   : ''),
             };
 
+        // For WhatsApp only, use the actual inbound number as a potential
+        // second identifier, just as the dedicated WhatsApp flow does.
+        // It is not a verified identifier until the provider confirms it.
+        const automaticPhone = !lookupIdentifiers.phone &&
+          (lookupIdentifiers.orderReference || lookupIdentifiers.email) &&
+          !['instagram','messenger'].includes(String(serviceSession.context.channel || '')) &&
+          /^\d{10,15}$/.test(serviceSession.customerPhone)
+            ? serviceSession.customerPhone : '';
         const result =
           await this.customerOrderService.lookup(
             session.companyId,
             {
               ...lookupIdentifiers,
+              phone: lookupIdentifiers.phone || automaticPhone,
               limit: 1,
             },
           ) as Record<string, any>;
@@ -5534,7 +5543,7 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
             validated_order_lookup: {
               order_id: orderId,
               order_name: orderName,
-              identifiers: lookupIdentifiers,
+              identifiers: {...lookupIdentifiers, phone: lookupIdentifiers.phone || automaticPhone},
               verified_at: now,
             },
           };
