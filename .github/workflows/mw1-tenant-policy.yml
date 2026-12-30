@@ -1,0 +1,28 @@
+name: MW1 tenant policy priority safety
+on:
+  pull_request:
+    branches:
+      - fix/mw1-global-visual-components-inbox-speed-20261202
+    paths:
+      - 'apps/api/src/chat-agent.service.ts'
+      - 'apps/api/src/tenant-policy-preflight*'
+      - '.github/workflows/mw1-tenant-policy.yml'
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+      - run: npm ci
+      - run: npm test -- --runInBand tenant-policy-preflight preventive-followup explicit-conversation-closure
+      - run: npm run build
