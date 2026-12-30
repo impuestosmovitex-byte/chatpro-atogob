@@ -1,3 +1,4 @@
+import { humanRequestKind, simpleTrackingQuestion } from './resolve-before-handoff';
 import { splitWhatsappInboundWebhookMessages } from './whatsapp-webhook-batch';
 import OpenAI, { toFile } from 'openai';
 import { EXPLICIT_FAREWELL, shouldCloseExplicitly } from './explicit-conversation-closure';
@@ -3376,12 +3377,10 @@ export class WhatsappWebhookController {
             /^(?:hablar con (?:un )?asesor|hablar con (?:una )?asesora)$/.test(
               normalizedTemplateResponse,
             )) {
-          // A clear, independent request for a human can still be honoured.
-          const reply = await this.requestCustomerServiceHuman(
-            session,
-            'Cliente solicitó expresamente atención humana.',
-            'Continuar la conversación según las instrucciones de la empresa.',
-          );
+          // Respect existing advisor assignments. For an AI-owned chat,
+          // ask once what the person needs before queuing a human.
+          if (session.attentionStatus !== 'ai') return;
+          const reply = await this.chatAgentService.offerAiBeforeHuman(profile, session, input.text);
           if (reply) {
             const sentAiMessage19 = await this.whatsappMessagingService.sendText(
               profile.id, input.phone, reply,
@@ -3666,6 +3665,9 @@ export class WhatsappWebhookController {
           );
         }
 
+        const recentTracking = await this.tryRecentShipmentReply(input.profile, input.session, 'guía y seguimiento de mi pedido');
+        if (recentTracking !== null) return recentTracking;
+
         await this.conversationMemoryService.updateSession(
           input.session.id,
           {
@@ -3803,10 +3805,10 @@ export class WhatsappWebhookController {
       }
 
       case 'request_human_agent':
-        return this.requestCustomerServiceHuman(
-          input.session,
-          'Cliente solicitó asesor desde una plantilla de WhatsApp.',
-          'El cliente pulsó un botón para hablar con un asesor.',
+        // This configured button is a general request for help; the
+        // customer's second request is honored without further obstacles.
+        return this.chatAgentService.offerAiBeforeHuman(
+          input.profile, input.session, 'Hablar con un asesor',
         );
 
       case 'open_commercial_conversation':
@@ -3998,6 +4000,37 @@ export class WhatsappWebhookController {
     );
   }
 
+  private async tryRecentShipmentReply(profile: CompanyProfile, session: ConversationSession, text: string): Promise<string | null> {
+    if (profile.id !== session.companyId || session.attentionStatus !== 'ai' ||
+        !simpleTrackingQuestion(text) || session.context.validated_order_lookup ||
+        session.context.customer_service_flow || session.context.last_service_evidence) return null;
+    try {
+      const phone = session.customerPhone;
+      const reference = await this.automationRuntimeService.findRecentSentShipmentOrder(profile.id, phone);
+      if (!reference) return null;
+      const identifiers = {orderReference:reference, email:'', phone};
+      const result = await this.customerOrderService.lookup(profile.id, identifiers) as Record<string, any>;
+      if (result.ok !== true || result.found !== true || !Array.isArray(result.orders) || result.orders.length !== 1) return null;
+      const order = result.orders[0];
+      if (String(order.name || '').replace(/^#/, '').trim().toLowerCase() !== reference || !order.id) return null;
+      const current = await this.conversationMemoryService.getSessionById(session.id);
+      if (current.companyId !== profile.id || current.attentionStatus !== 'ai' ||
+          current.context.validated_order_lookup || current.context.customer_service_flow || current.context.last_service_evidence) return null;
+      const now = new Date().toISOString();
+      await this.conversationMemoryService.updateSession(current.id, {
+        stage:'active',context:{...current.context,conversation_category:'service',
+          conversation_category_updated_at:now,
+          last_order_lookup:{order_id:order.id,order_name:order.name,found_at:now},
+          validated_order_lookup:{order_id:order.id,order_name:order.name,identifiers,verified_at:now}},
+      });
+      return this.formatOrderLookupReply(order, current, text);
+    } catch {
+      // Missing metadata, unavailable integration or a failed verification
+      // must never leak an order or interrupt normal customer service.
+      return null;
+    }
+  }
+
   private async resolveReply(
     profile: CompanyProfile,
     session: ConversationSession,
@@ -4047,6 +4080,14 @@ export class WhatsappWebhookController {
         },
       });
     }
+
+    if (humanRequestKind(text) !== 'none') {
+      const reply = await this.chatAgentService.offerAiBeforeHuman(profile, session, text);
+      if (reply !== null) return reply;
+    }
+
+    const recentTracking = await this.tryRecentShipmentReply(profile, session, text);
+    if (recentTracking !== null) return recentTracking;
 
     const pendingVisual = session.context.pending_outfit_visual &&
       typeof session.context.pending_outfit_visual === 'object' &&
@@ -5280,7 +5321,8 @@ export class WhatsappWebhookController {
 
     const asksTracking =
       /\b(guia|seguimiento)\b/.test(normalizedQuestion) ||
-      /\brastre\w*/.test(normalizedQuestion);
+      /\brastre\w*/.test(normalizedQuestion) ||
+      /\b(?:donde esta|estado de|ya enviaron|ya despacharon) (?:mi |el )?pedido\b/.test(normalizedQuestion);
 
     const asksOrderTotal =
       /\bcuanto pague\b/.test(normalizedQuestion) ||
