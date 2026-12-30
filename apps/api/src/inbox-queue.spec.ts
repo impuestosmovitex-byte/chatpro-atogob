@@ -3,8 +3,12 @@ import {canClaimNext,queueIdsFor,readQueueSettings,type QueueRow} from './inbox-
 import {InboxController} from './inbox.controller';
 describe('multi-tenant queue',()=>{
  it('defaults to priority + FIFO and honors explicit company overrides',()=>{
-  expect(readQueueSettings(undefined)).toEqual({mode:'mixed',prioritizeExpiry:true,takeNextEnabled:true});
-  expect(readQueueSettings({mode:'recent',prioritizeExpiry:false,takeNextEnabled:false})).toEqual({mode:'recent',prioritizeExpiry:false,takeNextEnabled:false});
+  expect(readQueueSettings(undefined)).toMatchObject({mode:'mixed',prioritizeExpiry:true,takeNextEnabled:true});
+  expect(readQueueSettings({mode:'recent',prioritizeExpiry:false,takeNextEnabled:false})).toMatchObject({mode:'recent',prioritizeExpiry:false,takeNextEnabled:false});
+ });
+ it('defaults to five active and five idle minutes and bounds tenant settings',()=>{
+  expect(readQueueSettings({})).toMatchObject({activeLimit:5,idleMinutes:5,requireAttentionTag:true});
+  expect(readQueueSettings({activeLimit:90,idleMinutes:0,attentionTags:[' Venta ','Venta','']})).toMatchObject({activeLimit:30,idleMinutes:1,attentionTags:['Venta']});
  });
  it('uses only existing waiting take permissions',()=>{
   const config=readQueueSettings({});
