@@ -1,3 +1,4 @@
+import { isActualPaymentEvidence } from './payment-image-evidence';
 import { humanRequestKind, simpleTrackingQuestion } from './resolve-before-handoff';
 import { splitWhatsappInboundWebhookMessages } from './whatsapp-webhook-batch';
 import OpenAI, { toFile } from 'openai';
@@ -5,6 +6,7 @@ import { EXPLICIT_FAREWELL, shouldCloseExplicitly } from './explicit-conversatio
 import { activeTemporaryAutoReply } from './temporary-auto-reply';
 import {
   Body,
+  BeforeApplicationShutdown,
   Controller,
   Get,
   HttpCode,
@@ -29,7 +31,7 @@ import {
 } from './conversation-memory.service';
 
 @Controller('webhook/whatsapp')
-export class WhatsappWebhookController {
+export class WhatsappWebhookController implements BeforeApplicationShutdown {
   private readonly conversationQueues = new Map<string, Promise<void>>();
   private readonly recentProductUrlMessages = new Map<string, number>();
   private readonly whatsappProfileNameCache = new Map<string, string>();
@@ -398,6 +400,30 @@ export class WhatsappWebhookController {
           this.latestInboundMessages.delete(conversationKey);
         }
       });
+  }
+
+  // Railway may replace this process while the webhook has already returned 200.
+  // Keep dependencies alive until acknowledged inbound tasks have completed.
+  async beforeApplicationShutdown(): Promise<void> {
+    const deadline = Date.now() + 90000;
+    while (this.conversationQueues.size && Date.now() < deadline) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled([...this.conversationQueues.values()]),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    if (this.conversationQueues.size) {
+      console.error('[ChatPro][shutdown] Inbound queue did not drain before deadline');
+    } else {
+      console.log('[ChatPro][shutdown] Inbound queue drained');
+    }
   }
 
   private isProductUrlMessage(text: string): boolean {
@@ -1477,12 +1503,7 @@ export class WhatsappWebhookController {
           `confidence=${multimodalIntent.confidence}`,
       );
 
-      if (
-        multimodalIntent.hasPaymentIntent &&
-        (multimodalIntent.primaryIntent === 'validate_payment' ||
-          multimodalIntent.imageType === 'payment_proof' ||
-          multimodalIntent.imageType === 'mixed')
-      ) {
+      if (isActualPaymentEvidence(multimodalIntent)) {
         await this.continueIncomingPaymentProof({
           profile,
           session,
@@ -2204,6 +2225,7 @@ export class WhatsappWebhookController {
       | 'customer_service'
       | 'clarify';
     hasPaymentIntent: boolean;
+    hasPaymentEvidence: boolean;
     hasProductIntent: boolean;
     confidence: 'low' | 'medium' | 'high';
     reason: string;
@@ -2258,7 +2280,7 @@ export class WhatsappWebhookController {
         'Debes distinguir comprobantes de pago, productos, imágenes de cambios/garantías, documentos o guías.',
         'payment_proof: recibo, transferencia, comprobante, consignación, pantalla de pago o evidencia de una transacción.',
         'product: artículo, objeto, captura de catálogo, carrito o checkout cuando el contenido relevante sean uno o varios productos.',
-        'mixed: el bloque reciente contiene simultáneamente pago y solicitud/interés de producto, aunque la imagen actual muestre solo uno de ellos.',
+        'mixed: la imagen actual contiene evidencia de una transacción realizada y productos; una consulta de precio, cuotas, financiación o medio de pago junto a un producto sigue siendo product.',
         'IMPORTANTE: image_type describe QUÉ CONTIENE la imagen; has_product_intent describe QUÉ QUIERE HACER la persona. No confundas ambas cosas.',
         'has_product_intent=true únicamente cuando el texto actual, el historial inmediato o el contexto activo indiquen claramente que la persona quiere identificar, buscar, seleccionar, agregar, comprar, comparar, consultar o revisar ese producto, o cuando la IA le haya pedido expresamente enviar una imagen/referencia para continuar una compra.',
         'Una imagen de producto enviada sin contexto comercial no demuestra por sí sola una solicitud de compra. Sin intención clara y fuera de una venta activa, solicita aclaración breve.',
@@ -2270,9 +2292,9 @@ export class WhatsappWebhookController {
         'Una captura de carrito o checkout que muestre productos no es un comprobante de pago únicamente por contener total, botón de pagar, medios de pago o información de checkout.',
         'Marca payment_proof únicamente cuando exista evidencia de una transacción ya realizada, como recibo, transferencia, consignación o confirmación efectiva de pago.',
         'Si hay evidencia de pago o comprobante recibido, la intención principal puede ser validate_payment. Tu función aquí es clasificar la imagen, no decidir si debe transferirse a un asesor. El siguiente paso depende de las instrucciones configuradas para la empresa y de las acciones reales disponibles.',
-        'No marques pago únicamente porque antes se mencionó pagar: exige evidencia actual, texto actual de pago o una solicitud explícita previa de comprobante que la imagen responda.',
+        'has_payment_intent puede indicar una consulta de precio o de cómo pagar, pero has_payment_evidence=true exclusivamente si la imagen actual contiene evidencia visible de una transacción ya realizada. Una pregunta sobre cuánto debe pagar, cuotas, financiación, checkout o enlaces de pago nunca constituye evidencia. Si no existe evidencia actual, no uses validate_payment.',
         'Devuelve únicamente JSON válido, sin markdown, con esta estructura exacta:',
-        '{"image_type":"payment_proof|product|mixed|warranty_or_return|shipping_or_document|other|ambiguous","primary_intent":"validate_payment|add_or_review_product|customer_service|clarify","has_payment_intent":true,"has_product_intent":false,"confidence":"low|medium|high","reason":"...","advisor_summary":"..."}',
+        '{"image_type":"payment_proof|product|mixed|warranty_or_return|shipping_or_document|other|ambiguous","primary_intent":"validate_payment|add_or_review_product|customer_service|clarify","has_payment_intent":true,"has_payment_evidence":false,"has_product_intent":false,"confidence":"low|medium|high","reason":"...","advisor_summary":"..."}',
         'reason debe ser breve.',
         'advisor_summary debe resumir en máximo 240 caracteres qué envió el cliente y qué queda pendiente. Si también hay producto, inclúyelo.',
         `Empresa activa: ${input.profile.name}.`,
@@ -2351,6 +2373,7 @@ export class WhatsappWebhookController {
         ? (rawIntent as any)
         : 'clarify',
       hasPaymentIntent: parsed.has_payment_intent === true,
+      hasPaymentEvidence: parsed.has_payment_evidence === true,
       hasProductIntent: parsed.has_product_intent === true,
       confidence:
         rawConfidence === 'high' || rawConfidence === 'medium'
