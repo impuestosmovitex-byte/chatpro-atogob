@@ -49,3 +49,32 @@ describe('Interactive area menu',()=>{
  expect(readQueueSettings({areaButtons:false}).areaButtons).toBe(false);
  });
 });
+describe('advisor closure disposition',()=>{
+ const setup=()=>{
+  const ctrl:any=Object.create(InboxController.prototype);
+  ctrl.authorize=jest.fn();ctrl.actor=jest.fn(async()=>({userId:'advisor-a',fullName:'Asesor',permissions:new Set(['inbox.close']),isFullAccess:false}));
+  ctrl.assertManageOwn=jest.fn();
+  ctrl.metaSocialInboxService={getConversation:jest.fn(async()=>null)};
+  const session={attentionStatus:'human',assignedToUserId:'advisor-a',takenAt:'2026-12-30T14:00:00Z',lastMessageAt:'2026-12-30T15:00:00Z',context:{}};
+  ctrl.conversationMemoryService={getCompanyProfile:jest.fn(async()=>({id:'company-a',slug:'tenant-a',name:'Tenant A',settings:{}})),getInboxConversation:jest.fn(async()=>({company:{id:'company-a'},session})),assignWaitingSessionsToAdvisor:jest.fn(async()=>1)};
+  const rpc=jest.fn(async(name:string)=>name==='mw1_finish_advisor_chat'?{data:true,error:null}:{data:[{session_id:'next-a',work_state:'active',channel:'whatsapp',wait_since:'2026-12-30T14:01:00Z'}],error:null});
+  ctrl.supabaseService={getClient:()=>({rpc})};
+  const close=(body:any)=>ctrl.closeConversation('key','user','advisor-a','Asesor','company-a','advisor','tenant-a','session-a',body);
+  return {ctrl,rpc,close};
+ };
+ it('requires an explicit result and rejects stale conversation previews',async()=>{
+   const {close,rpc}=setup();
+   await expect(close({})).rejects.toThrow('Selecciona el resultado');
+   await expect(close({closeResult:'resolved',closeLastMessageAt:'2026-12-30T14:00:00Z'})).rejects.toThrow('Llegó un mensaje nuevo');
+   expect(rpc).not.toHaveBeenCalled();
+ });
+ it('persists the result before selecting the next active chat',async()=>{
+   const {close,rpc}=setup();
+   await expect(close({closeResult:'resolved',closeTag:'Solucionado',closeLastMessageAt:'2026-12-30T15:00:00Z'})).resolves.toEqual({ok:true,disposition:'resolved',status:'closed',nextSessionId:'next-a'});
+   expect(rpc).toHaveBeenCalledWith('mw1_finish_advisor_chat',expect.objectContaining({p_company:'company-a',p_user:'advisor-a',p_result:'resolved',p_tag:'Solucionado'}));
+ });
+ it('keeps unresolved requests in the waiting queue',async()=>{
+   const {close}=setup();
+   await expect(close({closeResult:'not_resolved',closeLastMessageAt:'2026-12-30T15:00:00Z'})).resolves.toMatchObject({status:'waiting',nextSessionId:'next-a'});
+ });
+});

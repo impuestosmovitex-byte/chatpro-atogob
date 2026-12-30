@@ -994,6 +994,23 @@ export class ConversationMemoryService {
     }
 
     const client = this.supabaseService.getClient();
+    // A stale presence or an inactive/readonly membership cannot receive work.
+    const [presence,membership]=await Promise.all([
+      client.from('advisor_availability').select('user_id').eq('company_id',companyId).eq('user_id',advisor.userId).eq('status','available').gte('last_seen_at',this.advisorPresenceCutoffIso()).maybeSingle(),
+      client.from('company_memberships').select('role_id').eq('company_id',companyId).eq('user_id',advisor.userId).eq('active',true).maybeSingle(),
+    ]);
+    if(presence.error||membership.error||!presence.data||!membership.data?.role_id)return 0;
+    const [role,links]=await Promise.all([
+      client.from('app_roles').select('key').eq('id',membership.data.role_id).maybeSingle(),
+      client.from('app_role_permissions').select('permission_id').eq('role_id',membership.data.role_id),
+    ]);
+    if(role.error||links.error)return 0;
+    if(!['owner','admin'].includes(String(role.data?.key))){
+      const ids=(links.data??[]).map((x:any)=>x.permission_id);
+      if(!ids.length)return 0;
+      const perm=await client.from('app_permissions').select('key').in('id',ids).eq('key','inbox.reply').maybeSingle();
+      if(perm.error||!perm.data)return 0;
+    }
     const max = Math.min(
       Math.max(Math.trunc(limit) || 100, 1),
       100,
@@ -1004,7 +1021,8 @@ export class ConversationMemoryService {
     const config=readQueueSettings(profile.settings.inbox_queue);
     const {data:ranked,error:rankedError}=await client.rpc('mw1_inbox_queue_candidates',{p_company:companyId,p_mode:config.mode,p_expiry:config.prioritizeExpiry});
     if(rankedError||!Array.isArray(ranked))return 0;
-    const ordered=ranked.filter((r:any)=>r.attention_status==='waiting').slice(0,max);
+    // Do not limit the queue to the first 100 regardless of area.
+    const ordered=ranked.filter((r:any)=>r.attention_status==='waiting').slice(0,500);
     const waIds=ordered.filter((r:any)=>r.channel==='whatsapp').map((r:any)=>r.session_id);
     const socialIds=ordered.filter((r:any)=>r.channel!=='whatsapp').map((r:any)=>r.session_id);
     const [waResult,socialResult]=await Promise.all([
@@ -1014,35 +1032,29 @@ export class ConversationMemoryService {
     if(waResult.error||socialResult.error)throw new Error('No se pudo consultar la cola de la empresa.');
     const waitingRows=[...(waResult.data??[]).map((r:any)=>({...r,channel:'whatsapp'})),...(socialResult.data??[]).map((r:any)=>({...r,context:r.agent_context}))].sort((a,b)=>ordered.findIndex((r:any)=>r.session_id===a.id)-ordered.findIndex((r:any)=>r.session_id===b.id));
 
+    const areaResult=await client.from('advisor_service_areas').select('area_id,service_areas!inner(id,name,area_type,is_active)').eq('company_id',companyId).eq('user_id',advisor.userId);
+    if(areaResult.error)return 0;
+    const eligibleAreas=(areaResult.data??[]).flatMap((row:any)=>{
+      const a=Array.isArray(row.service_areas)?row.service_areas[0]:row.service_areas;
+      return a?.is_active&&a.id&&a.name?[{id:String(a.id),name:String(a.name),areaType:a.area_type==='sales'||a.area_type==='service'?a.area_type:null}]:[];
+    });
+    if(!eligibleAreas.length)return 0;
     let assigned = 0;
 
     for (const row of waitingRows ?? []) {
+      if(assigned>=max)break;
       const context =
         row.context &&
         typeof row.context === 'object' &&
         !Array.isArray(row.context)
           ? row.context as JsonObject
           : {};
-      const area = await this.resolveWaitingAreaForAdvisor(
-        companyId,
-        context,
-        advisor.userId,
-      );
-
-      if (!area) {
-        continue;
-      }
-
-      const canReceive =
-        await this.advisorCanReceiveArea(
-          companyId,
-          area.id,
-          advisor.userId,
-        );
-
-      if (!canReceive) {
-        continue;
-      }
+      if(context.mw1_requeue_by===advisor.userId && Date.now()-Date.parse(String(context.mw1_requeue_at))<5*60_000)continue;
+      const selectedArea=this.readSelectedServiceArea(context);
+      const category=String(context.conversation_category??'');
+      const matches=selectedArea?eligibleAreas.filter(a=>a.id===selectedArea.id):category==='sales'||category==='service'?eligibleAreas.filter(a=>a.areaType===category):eligibleAreas;
+      const area=matches.length===1?matches[0]:null;
+      if(!area)continue;
 
       const selectedAdvisor = {
         userId: advisor.userId.trim(),
@@ -1108,6 +1120,15 @@ export class ConversationMemoryService {
       }
     }
 
+    // Only fill remaining automatic capacity; never consume manual exceptions.
+    while(assigned<max){
+      const {data:room,error:roomError}=await client.rpc('mw1_capacity',{p_company:companyId,p_user:advisor.userId});
+      if(roomError||room!==true)break;
+      const {data:moved,error:moveError}=await client.rpc('mw1_rebalance_unanswered',{p_company:companyId,p_user:advisor.userId,p_name:advisor.fullName,p_cutoff:this.advisorPresenceCutoffIso(),p_mode:config.mode,p_expiry:config.prioritizeExpiry});
+      if(moveError){console.warn('[MW1][queue] No se pudo redistribuir pendientes sin respuesta',moveError.message);break;}
+      if(!moved?.[0]?.session_id)break;
+      assigned+=1;
+    }
     return assigned;
   }
 
@@ -1416,15 +1437,10 @@ export class ConversationMemoryService {
           area.isActive,
       );
 
-    if (availableAreas.length !== 1) {
-      return null;
-    }
-
-    return {
-      id: availableAreas[0].id,
-      name: availableAreas[0].name,
-      areaType: availableAreas[0].areaType,
-    };
+    const category=String(context.conversation_category??'');
+    const candidates=category==='sales'||category==='service'? availableAreas.filter(a=>a.areaType===category):availableAreas;
+    if (candidates.length !== 1) return null;
+    return {id:candidates[0].id,name:candidates[0].name,areaType:candidates[0].areaType};
   }
 
   private async findAvailableAdvisorForArea(

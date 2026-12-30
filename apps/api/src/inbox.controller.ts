@@ -40,6 +40,9 @@ type InboxBody = {
   replyToProviderMessageId?: unknown;
   templateId?: unknown;
   variables?: unknown;
+  closeResult?: unknown;
+  closeTag?: unknown;
+  closeLastMessageAt?: unknown;
 };
 const INTERNAL_TEST_PHONE = '000000000000000';
 type Actor = {
@@ -884,6 +887,7 @@ export class InboxController {
     @Headers('x-chatpro-role-key') roleKey = '',
     @Query('company') company = '',
     @Param('sessionId') sessionId = '',
+    @Body() body: InboxBody = {},
   ) {
     this.authorize(key);
 
@@ -928,26 +932,35 @@ export class InboxController {
       'inbox.close',
     );
 
-    if (socialConversation) {
-      return {
-        ok: true,
-        session:
-          await this.metaSocialInboxService.closeConversation(
-            companyInfo,
-            sessionId,
-            { allowCustomerLastWord: true },
-          ),
-      };
-    }
-
-    return {
-      ok: true,
-      session:
-        await this.conversationMemoryService.closeConversation(
-          sessionId,
-          { allowCustomerLastWord: true },
-        ),
-    };
+    if(conversation.session.attentionStatus!=='human') throw new BadRequestException('La conversación ya no está asignada a un asesor.');
+    const result=this.readText(body.closeResult);
+    if(!['resolved','not_resolved','no_response','not_interested'].includes(result))throw new BadRequestException('Selecciona el resultado de la atención antes de finalizar.');
+    const last=this.readText(body.closeLastMessageAt);
+    if(!last || Date.parse(last)!==Date.parse(conversation.session.lastMessageAt))throw new BadRequestException('Llegó un mensaje nuevo. Revísalo antes de finalizar.');
+    const tag=this.readText(body.closeTag);
+    const advisor=actor.userId?actor:await this.resolveBootstrapOwner(profile.id);
+    const channel=socialConversation?String(conversation.session.context.channel):'whatsapp';
+    const client=this.supabaseService.getClient();
+    const {data:finished,error:finishError}=await client.rpc('mw1_finish_advisor_chat',{
+      p_company:profile.id,p_user:advisor.userId,p_name:advisor.fullName,p_session:sessionId,p_channel:channel,
+      p_owner:conversation.session.assignedToUserId,p_taken:conversation.session.takenAt,p_last:conversation.session.lastMessageAt,p_result:result,p_tag:tag,
+    });
+    if(finishError||finished!==true)throw new BadRequestException('No se pudo finalizar. Verifica la etiqueta y que la conversación no haya cambiado.');
+    // A failed refill must not turn a committed disposition into a failed close.
+    let nextSessionId:string|null=null;
+    try {
+      await this.conversationMemoryService.assignWaitingSessionsToAdvisor(profile.id,advisor);
+      const cfg=readQueueSettings(profile.settings?.inbox_queue);
+      const {data:work,error:workError}=await client.rpc('mw1_workload',{p_company:profile.id,p_user:advisor.userId,p_limit:cfg.activeLimit,p_idle:cfg.idleMinutes});
+      if(!workError&&Array.isArray(work)){
+        const now=Date.now();
+        const urgent=(r:any)=>r.channel==='whatsapp'&&Date.parse(r.last_customer_at)>now-86400000&&Date.parse(r.last_customer_at)<=now-75600000;
+        const active=work.filter((r:any)=>r.work_state==='active'&&r.session_id!==sessionId);
+        active.sort((x:any,y:any)=>(cfg.prioritizeExpiry?Number(urgent(y))-Number(urgent(x)):0)||Date.parse(x.wait_since||x.last_customer_at||'')-Date.parse(y.wait_since||y.last_customer_at||''));
+        nextSessionId=active[0]?.session_id??null;
+      }
+    }catch(e){console.warn('[MW1][queue] Cierre guardado; reposición pendiente',e);}
+    return {ok:true,disposition:result,status:result==='not_resolved'?'waiting':'closed',nextSessionId};
   }
 
   @Post(':sessionId/resume-ai')
