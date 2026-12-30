@@ -1714,6 +1714,7 @@ export default function Home() {
 
       const params = new URLSearchParams({
         status: filter,
+        order: allOrder,
         limit: String(requestedLimit),
         offset: String(requestedOffset),
       });
@@ -3812,7 +3813,7 @@ export default function Home() {
         onVisibilityChange,
       );
     };
-  }, [filter, debouncedSearch, advisorFilter]);
+  }, [filter, debouncedSearch, advisorFilter, allOrder]);
 
   useEffect(() => {
     const sessionId = selected?.session.id;
