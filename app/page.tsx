@@ -68,6 +68,9 @@ type ConversationSession = {
   lastCustomerMessageAt?: string | null;
   pendingCount: number;
   pendingSince: string | null;
+  queueWaitSince?: string | null;
+  queueUrgent?: boolean;
+  queueRank?: number | null;
   attentionStatus: AttentionStatus;
   assignedToUserId: string | null;
   assignedToName: string | null;
@@ -276,7 +279,23 @@ type InboxConversation = {
   historyRestricted?: boolean;
 };
 
+type QueueSettings={mode:'fifo'|'recent'|'mixed';prioritizeExpiry:boolean;takeNextEnabled:boolean};
+const defaultQueueSettings:QueueSettings={mode:'mixed',prioritizeExpiry:true,takeNextEnabled:true};
+function queueWaitingSince(session:ConversationSession):string|null{
+  if(session.restricted || session.context?.read_only_automation===true) return null;
+  if(session.attentionStatus==='waiting'&&!session.assignedToUserId) return session.queueWaitSince||session.pendingSince||session.lastCustomerMessageAt||session.lastMessageAt;
+  if(session.pendingCount>0) return session.queueWaitSince||session.pendingSince||session.lastCustomerMessageAt||session.lastMessageAt;
+  return null;
+}
+function waitLabel(value:string){
+  const elapsed=Math.max(0,Math.floor((Date.now()-Date.parse(value))/60000));
+  if(!Number.isFinite(elapsed)) return '';
+  return elapsed>=60?`${Math.floor(elapsed/60)} h ${elapsed%60} min`:`${elapsed} min`;
+}
 type ApiList = {
+  queueSettings?: QueueSettings;
+  canTakeNext?: boolean;
+
   ok: boolean;
   error?: string;
   company?: { id: string; slug: string; name: string };
@@ -1286,6 +1305,12 @@ export default function Home() {
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
   const [openingSessionId, setOpeningSessionId] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
+  const [queueSettings,setQueueSettings]=useState<QueueSettings>(defaultQueueSettings);
+  const [canTakeNext,setCanTakeNext]=useState(false);
+  const [takingNext,setTakingNext]=useState(false);
+  const takingNextRef=useRef(false);
+  const [allOrder,setAllOrder]=useState<'company'|'recent'>('company');
+
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferLoading, setTransferLoading] = useState(false);
   const [transferTargets, setTransferTargets] = useState<TransferTarget[]>([]);
@@ -1690,6 +1715,8 @@ export default function Home() {
         throw new Error(data.error || "No se pudo cargar la bandeja.");
       }
 
+      if(data.queueSettings) setQueueSettings(data.queueSettings);
+      setCanTakeNext(data.canTakeNext===true);
       const incoming = (data.sessions ?? []).filter((session) =>
         matchesInboxFilter(session, filter, advisorFilter),
       );
@@ -2419,6 +2446,22 @@ export default function Home() {
         setLoadingOlderMessages(false);
       }
     }
+  }
+
+  async function takeNextConversation(){
+    if(takingNextRef.current) return;
+    takingNextRef.current=true;setTakingNext(true);setActionMessage('');
+    try{
+      const response=await fetch('/api/inbox',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'take_next'})});
+      const data=await readJson(response) as {ok?:boolean;error?:string;sessionId?:string|null;channel?:ConversationChannel};
+      if(!response.ok||!data.ok) throw new Error(data.error||'No se pudo tomar la siguiente conversación.');
+      if(!data.sessionId){setActionMessage('No hay conversaciones pendientes disponibles.');return;}
+      if(data.channel==='whatsapp'||data.channel==='instagram'||data.channel==='messenger') setChannelFilter(data.channel);
+      setUnreadOnly(false);setAdvisorFilter('');setFilter('all');setCategoryFilter('all');
+      await openConversation(data.sessionId);
+      await loadList(false,{reset:true});
+    }catch(caught){setActionMessage(caught instanceof Error?caught.message:'No se pudo tomar la conversación.');}
+    finally{takingNextRef.current=false;setTakingNext(false);}
   }
 
   async function runAction(action: "take" | "close" | "resume_ai" | "message") {
@@ -4412,11 +4455,20 @@ export default function Home() {
     if (lastIndex <= 0 || lastIndex !== history.length - 1) return;
     return history[lastIndex - 1];
   }
-  const displayedSessions = unreadOnly
-    ? channelSessions.filter(
-        (session) => effectivePendingCount(session, previousForAttention(session)) > 0,
-      )
-    : channelSessions;
+  const displayedSessions = (unreadOnly
+    ? channelSessions.filter((session)=>effectivePendingCount(session,previousForAttention(session))>0)
+    : [...channelSessions]).sort((a,b)=>{
+      const recent=Date.parse(b.lastMessageAt)-Date.parse(a.lastMessageAt)||a.id.localeCompare(b.id);
+      if((filter==='ai'&&!unreadOnly)||(filter==='all'&&!unreadOnly&&allOrder==='recent')) return recent;
+      const actionable=(session:InboxSession)=> unreadOnly ? effectivePendingCount(session,previousForAttention(session))>0 :
+        needsAdvisorQueue(session) || session.attentionStatus==='human'&&effectivePendingCount(session,previousForAttention(session))>0;
+      const aa=actionable(a),bb=actionable(b);
+      if(aa!==bb) return aa?-1:1;
+      if(!aa) return recent;
+      if(queueSettings.prioritizeExpiry&&Boolean(a.queueUrgent)!==Boolean(b.queueUrgent)) return a.queueUrgent?-1:1;
+      if(queueSettings.mode==='recent') return recent;
+      return (Date.parse(queueWaitingSince(a)||a.lastMessageAt)-Date.parse(queueWaitingSince(b)||b.lastMessageAt))||recent;
+    });
 
   const visibleConversationCount = displayedSessions.length;
 
@@ -4831,6 +4883,12 @@ export default function Home() {
               </button>
             </div>
 
+            {canTakeNext&&queueSettings.takeNextEnabled ? (
+              <button type="button" className="conversation-load-more" style={{margin:'8px 12px',width:'calc(100% - 24px)'}} disabled={takingNext||actionLoading} onClick={()=>void takeNextConversation()}>
+                {takingNext?'Asignando…':'Tomar siguiente conversación'}
+              </button>
+            ):null}
+            {filter==='all'&&!unreadOnly ? <label style={{display:'flex',alignItems:'center',gap:8,margin:'0 12px 8px',fontSize:12}}>Orden <select value={allOrder} onChange={e=>setAllOrder(e.target.value==='recent'?'recent':'company')} aria-label="Orden de la bandeja"><option value="company">Cola de la empresa</option><option value="recent">Más recientes</option></select></label>:null}
             <label className="conversation-search">
               <span aria-hidden="true">⌕</span>
               <input
@@ -4980,6 +5038,9 @@ export default function Home() {
                 const previous = previousForAttention(session);
                 const operationalStatus = classifyAttention(session, previous);
                 const visiblePending = effectivePendingCount(session, previous);
+                const waitSince=queueWaitingSince(session);
+                const waitMinutes=waitSince?Math.max(0,(windowNow-Date.parse(waitSince))/60000):0;
+                const showWait=waitSince && (needsAdvisorQueue(session)||visiblePending>0&&(session.attentionStatus==='human'||unreadOnly));
                 const assignmentLabel =
                   session.context?.read_only_automation === true
                     ? "Solo historial de automatizaciones"
@@ -5066,6 +5127,9 @@ export default function Home() {
                             "Sin mensajes todavía"}
                       </span>
 
+                      {showWait && waitSince ? <span style={{fontSize:11,fontWeight:600,color:waitMinutes>=720?'#b42318':waitMinutes>=180?'#a34b00':waitMinutes>=60?'#855700':'#24734a'}} title={`Primer mensaje pendiente: ${formatDate(waitSince)}`}>
+                        {session.queueUrgent?'Ventana próxima a vencer · ':''}En espera {waitLabel(waitSince)}
+                      </span>:null}
                       <span className="conversation-bottomline">
                         <span
                           className={`conversation-assignment ${session.attentionStatus}`}
