@@ -223,6 +223,12 @@ export async function POST(request: NextRequest) {
       return proxyResponse(response);
     }
 
+    if (action === 'take_next') {
+      const target = new URL(`${apiBase}/inbox/take-next`);
+      target.searchParams.set('company',company);
+      const response=await fetch(target,{method:'POST',headers:trustedHeaders(inboxKey,session),cache:'no-store'});
+      return proxyResponse(response);
+    }
     if (!sessionId) {
       return NextResponse.json({ ok: false, error: 'Falta la conversación.' }, { status: 400 });
     }
