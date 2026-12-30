@@ -92,10 +92,18 @@ export class InboxController {
     );
 
     const queueSettings = readQueueSettings(profile.settings?.inbox_queue);
-    const queueRows = await this.loadQueueRows(profile.id, queueSettings);
+    const [queueRows,workloadResult]=await Promise.all([
+      this.loadQueueRows(profile.id,queueSettings),
+      actor.userId?this.supabaseService.getClient().rpc('mw1_workload',{p_company:profile.id,p_user:actor.userId,p_limit:queueSettings.activeLimit,p_idle:queueSettings.idleMinutes}):Promise.resolve({data:[],error:null})
+    ]);
+    const workload=(workloadResult.data??[]) as Array<{session_id:string;channel:string;work_state:string;last_customer_at:string|null;reply_at:string|null;attention_tag:string|null}>;
+    const workloadMap=new Map(workload.map(r=>[r.session_id,r]));
     const queueById = new Map(queueRows.map((row,index)=>[row.session_id,{row,rank:index}]));
     const waQueueIds = queueIdsFor(queueRows,'whatsapp',status,advisor,Number(offset),Number(limit));
+    if((status==='all'||status==='human')&&(!advisor||advisor===actor.userId)) waQueueIds.push(...workload.filter(r=>r.channel==='whatsapp').slice(0,100).map(r=>r.session_id));
     const socialQueueIds = queueIdsFor(queueRows,'social',status,advisor,Number(offset),Number(limit));
+
+    if((status==='all'||status==='human')&&(!advisor||advisor===actor.userId)) socialQueueIds.push(...workload.filter(r=>r.channel!=='whatsapp').slice(0,100).map(r=>r.session_id));
 
     // Permissions are verified first. These four read-only queries are
     // independent: running them concurrently avoids serial round trips
@@ -157,6 +165,7 @@ export class InboxController {
           queueWaitSince: restricted ? null : queueById.get(session.id)?.row.wait_since ?? null,
           queueUrgent: !restricted && queueById.get(session.id)?.row.urgent === true,
           queueRank: restricted ? null : queueById.get(session.id)?.rank ?? null,
+          workState: restricted?null:workloadMap.get(session.id)?.work_state??null,
           ...takeAvailability,
           restricted,
           contact: restricted
@@ -192,7 +201,8 @@ export class InboxController {
         if(ar!==null||br!==null) return (ar??Number.MAX_SAFE_INTEGER)-(br??Number.MAX_SAFE_INTEGER);
         return Date.parse(b.lastMessageAt)-Date.parse(a.lastMessageAt);
       }),
-      personalReplies: actor.userId ? queueRows.filter(row=>row.attention_status==='human' && row.assigned_user===actor.userId && row.last_customer_at).map(row=>({id:row.session_id,at:row.last_customer_at})) : [],
+      workload:workloadResult.error?null:workload,
+      personalReplies: workload.filter(r=>r.work_state!=='waiting_customer'&&r.reply_at).map(r=>({id:r.session_id,at:r.reply_at})),
       queueSettings,
       canTakeNext: canClaimNext(actor,queueSettings),
     };
@@ -235,6 +245,34 @@ export class InboxController {
     if(!row?.session_id) return {ok:true,sessionId:null};
     await this.conversationMemoryService.recordQueueAssignment(profile.id,row.session_id,row.channel,advisor);
     return {ok:true,sessionId:row.session_id,channel:row.channel};
+  }
+
+  @Post(':sessionId/attention-tag')
+  @HttpCode(200)
+  async saveAttentionTag(
+    @Headers('x-chatpro-inbox-key') key = '',
+    @Headers('x-chatpro-session-type') sessionType = '',
+    @Headers('x-chatpro-user-id') userId = '',
+    @Headers('x-chatpro-user-name') fullName = '',
+    @Headers('x-chatpro-company-id') headerCompanyId = '',
+    @Headers('x-chatpro-role-key') roleKey = '',
+    @Query('company') company = '',
+    @Param('sessionId') sessionId = '',
+    @Body() body: InboxBody = {},
+  ){
+    this.authorize(key);
+    const profile=await this.conversationMemoryService.getCompanyProfile(this.requiredCompany(company));
+    const actor=await this.actor(sessionType,userId,fullName,headerCompanyId,roleKey,profile.id);
+    const tag=typeof body.message==='string'?body.message.trim():'';
+    if(!readQueueSettings(profile.settings?.inbox_queue).attentionTags.includes(tag)) throw new BadRequestException('Selecciona una etiqueta de la empresa.');
+    const social=await this.metaSocialInboxService.getConversation({id:profile.id,slug:profile.slug,name:profile.name},sessionId,'','','20');
+    const conversation=social??await this.conversationMemoryService.getInboxConversation(profile.slug,sessionId,'','','20');
+    this.assertManageOwn(actor,conversation.session,'inbox.reply');
+    const advisor=actor.userId?actor:await this.resolveBootstrapOwner(profile.id);
+    const channel=social?String(conversation.session.context.channel):'whatsapp';
+    const {data,error}=await this.supabaseService.getClient().rpc('mw1_save_attention_tag',{p_company:profile.id,p_user:advisor.userId,p_session:sessionId,p_channel:channel,p_tag:tag,p_supervisor:actor.isFullAccess});
+    if(error||data!==true) throw new BadRequestException('No se pudo guardar la etiqueta; verifica que la conversación esté asignada.');
+    return {ok:true,tag};
   }
 
   @Get('transfer-targets')
@@ -634,28 +672,11 @@ export class InboxController {
           conversation.company.id,
         );
 
-    if (socialConversation) {
-      return {
-        ok: true,
-        session:
-          await this.metaSocialInboxService.takeConversation(
-            companyInfo,
-            sessionId,
-            advisor,
-            conversation.session,
-          ),
-      };
-    }
-
-    return {
-      ok: true,
-      session:
-        await this.conversationMemoryService.takeConversation(
-          sessionId,
-          advisor,
-          conversation.session,
-        ),
-    };
+    const channel=socialConversation?String(conversation.session.context.channel):'whatsapp';
+    const {data,error}=await this.supabaseService.getClient().rpc('mw1_claim_specific',{p_company:profile.id,p_user:advisor.userId,p_name:advisor.fullName,p_session:sessionId,p_channel:channel,p_expected:conversation.session.attentionStatus,p_owner:conversation.session.assignedToUserId,p_override:actor.isFullAccess});
+    if(error||data!==true) throw new BadRequestException('Capacidad completa o conversación modificada. Termina o deja en espera una atención antes de tomar otra.');
+    await this.conversationMemoryService.recordQueueAssignment(profile.id,sessionId,channel,advisor);
+    return {ok:true,session:socialConversation?(await this.metaSocialInboxService.getConversation(companyInfo,sessionId,'','','20'))?.session:await this.conversationMemoryService.getSessionById(sessionId)};
   }
 
   @Post(':sessionId/transfer')

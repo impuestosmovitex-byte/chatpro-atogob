@@ -146,6 +146,7 @@ export class MetaSocialInboxService {
           'id',
           'company_id',
           'channel',
+          'agent_context',
           'external_customer_id',
           'display_name',
           'username',
@@ -302,6 +303,7 @@ export class MetaSocialInboxService {
         customerPhone,
         stage: 'social',
         context: {
+          ...(row.agent_context?.mw1_attention_tag?{mw1_attention_tag:row.agent_context.mw1_attention_tag}:{}),
           channel,
           externalCustomerId,
           displayName,
@@ -389,6 +391,7 @@ export class MetaSocialInboxService {
             'id',
             'company_id',
             'channel',
+            'agent_context',
             'external_customer_id',
             'display_name',
             'username',
@@ -447,6 +450,7 @@ export class MetaSocialInboxService {
       customerPhone,
       stage: 'social',
       context: {
+        ...(socialRow.agent_context?.mw1_attention_tag?{mw1_attention_tag:socialRow.agent_context.mw1_attention_tag}:{}),
         channel,
         externalCustomerId,
         displayName,
