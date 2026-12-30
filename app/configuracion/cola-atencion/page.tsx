@@ -9,13 +9,14 @@ export default function QueueSettingsPage(){
  const [settings,setSettings]=useState<Settings>(defaults);
  const [company,setCompany]=useState('Empresa');
  const [loading,setLoading]=useState(true);
+ const [loaded,setLoaded]=useState(false);
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
  const [notice,setNotice]=useState('');
  useEffect(()=>{let live=true;void (async()=>{
   try{const response=await fetch('/api/settings',{cache:'no-store'});const data=await response.json();
    if(!response.ok||!data.ok)throw new Error(data.error||'No se pudo consultar la configuración.');
-   if(live){setSettings(data.configuration?.inboxQueue??defaults);setCompany(data.company?.name??'Empresa');}
+   if(live){setSettings(data.configuration?.inboxQueue??defaults);setCompany(data.company?.name??'Empresa');setLoaded(true);}
   }catch(e){if(live)setError(e instanceof Error?e.message:'Error al cargar.');}
   finally{if(live)setLoading(false);}
  })();return()=>{live=false}},[]);
@@ -29,7 +30,7 @@ export default function QueueSettingsPage(){
  return <main className={styles.shell}><AppSidebar companyName={company}/><section className={styles.workspace}>
  <header className={styles.header}><a href="/configuracion">← Configuración</a><h1>Cola de atención</h1><p>{company} · Prioriza las solicitudes de clientes que esperan respuesta.</p></header>
  {loading?<p>Cargando…</p>:null}{error?<p role="alert" style={{color:'#b42318'}}>{error}</p>:null}{notice?<p role="status">{notice}</p>:null}
- {!loading&&!error||(!loading&&notice)?<section style={{maxWidth:640,background:'white',border:'1px solid #dfe4ec',borderRadius:12,padding:24,display:'grid',gap:20}}>
+ {loaded?<section style={{maxWidth:640,background:'white',border:'1px solid #dfe4ec',borderRadius:12,padding:24,display:'grid',gap:20}}>
  <fieldset style={{border:0,display:'grid',gap:12,padding:0}}><legend style={{fontWeight:700,marginBottom:12}}>Orden de atención</legend>
  {([{value:'mixed',label:'Prioridad y antigüedad (recomendado)'},{value:'fifo',label:'Más antiguos primero (FIFO)'},{value:'recent',label:'Más recientes primero'}] as const).map(option=><label key={option.value} style={{display:'flex',alignItems:'center',gap:8}}><input type="radio" name="queue" checked={settings.mode===option.value} onChange={()=>setSettings(s=>({...s,mode:option.value}))}/>{option.label}</label>)}
  </fieldset>
