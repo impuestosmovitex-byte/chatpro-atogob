@@ -4137,8 +4137,6 @@ export class ChatAgentService {
       profile.aiInstructions?.trim() || '',
       configuredSalesInstructions,
       configuredServiceInstructions,
-      typeof commercialFlow.shipping_instructions === 'string' ? commercialFlow.shipping_instructions : '',
-      typeof commercialFlow.payment_instructions === 'string' ? commercialFlow.payment_instructions : '',
     ]
       .filter(Boolean)
       .join('\n');
