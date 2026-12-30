@@ -1330,6 +1330,14 @@ export default function Home() {
   const [closeCatalogError,setCloseCatalogError]=useState(false);
   const closeResolver=useRef<((v:{result:string;tag:string;lastMessageAt:string}|null)=>void)|null>(null);
   const [advancingAfterClose,setAdvancingAfterClose]=useState(false);
+  const [waitingForNext,setWaitingForNext]=useState(false);
+  useEffect(()=>{
+    if(!waitingForNext||actionLoading||takingNextRef.current)return;
+    const next=workload.find(r=>r.work_state==='active');
+    if(!next)return;
+    takingNextRef.current=true;
+    void openConversation(next.session_id,false,'',true).then(opened=>{if(opened)setWaitingForNext(false);}).finally(()=>{takingNextRef.current=false;});
+  },[waitingForNext,workload,actionLoading]);
   const [tagDialog,setTagDialog]=useState<{sessionId:string;name:string}|null>(null);
   const [tagChoice,setTagChoice]=useState('');
   const [tagBusy,setTagBusy]=useState(false);
@@ -2749,7 +2757,7 @@ export default function Home() {
             const opened=await openConversation(next,false,'',true);
             if(!opened)removeClosedConversation(sessionId);
           }finally{takingNextRef.current=false;setTakingNext(false);setAdvancingAfterClose(false);}
-        }else setQueueNote('No hay otro chat activo compatible en este momento.');
+        }else setWaitingForNext(true);
         void loadList(false);
       } else if (action === "take" && data.session) {
         // The backend already returned the real updated assignment. Show it
@@ -4761,6 +4769,11 @@ export default function Home() {
       .chatpro-shell .filter-chip{padding:6px 10px!important;min-height:32px!important}
       .chatpro-shell .conversation-search{margin:5px 10px!important;min-height:36px!important}
       }`}</style>
+      {waitingForNext?<div className="mw-tag-overlay"><section className="mw-tag-dialog" role="dialog" aria-modal="true" aria-label="Esperando siguiente conversación">
+        <strong>Esperando la siguiente conversación</strong>
+        <span>No hay otro chat activo compatible en este momento. Cuando te asignen uno, se abrirá automáticamente.</span>
+        <button type="button" className="mw-next" onClick={()=>setWaitingForNext(false)}>Volver a bandeja</button>
+      </section></div>:null}
       {closeDialog?<div className="mw-tag-overlay"><section className="mw-tag-dialog" role="dialog" aria-modal="true" aria-label="Resultado de la conversación">
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong>Finalizar conversación</strong><button type="button" onClick={()=>finishClosureDialog(false)} aria-label="Cancelar">×</button></div>
         <span>{closeDialog.name}</span>
