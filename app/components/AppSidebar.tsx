@@ -1,13 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import styles from './AppSidebar.module.css';
 
 type AppSidebarProps = {
   companyName?: string;
   hideMobileNavigation?: boolean;
+  beforeNavigate?: (href: string) => Promise<boolean>;
 };
 
 type CompanyOption = {
@@ -89,8 +90,15 @@ function isActive(pathname: string, href: string, exact?: boolean): boolean {
 export function AppSidebar({
   companyName = 'Empresa',
   hideMobileNavigation = false,
+  beforeNavigate,
 }: AppSidebarProps) {
   const pathname = usePathname();
+  const router = useRouter();
+  function guardNavigation(href: string, event: { preventDefault: () => void }) {
+    if (!beforeNavigate) return;
+    event.preventDefault();
+    void beforeNavigate(href).then(allowed => { if (allowed) router.push(href); });
+  }
   const [roleKey, setRoleKey] = useState('');
   const [unifiedPanelEnabled, setUnifiedPanelEnabled] = useState(false);
   const [panelOptedIn, setPanelOptedIn] = useState(false);
@@ -297,6 +305,7 @@ export function AppSidebar({
               <Link
                 className={`${styles.item} ${active ? styles.active : ''}`}
                 href={item.href}
+                onNavigate={event => guardNavigation(item.href, event)}
                 key={item.href}
               >
                 <span>{item.icon}</span>
@@ -358,6 +367,7 @@ export function AppSidebar({
               isActive(pathname, '/', true) ? styles.mobileNavActive : ''
             }`}
             href="/"
+            onNavigate={event => guardNavigation('/', event)}
           >
             <span aria-hidden="true">◉</span>
             <small>Bandeja</small>
@@ -370,6 +380,7 @@ export function AppSidebar({
               isActive(pathname, '/clientes') ? styles.mobileNavActive : ''
             }`}
             href="/clientes"
+            onNavigate={event => guardNavigation('/clientes', event)}
           >
             <span aria-hidden="true">◎</span>
             <small>Clientes</small>
@@ -382,6 +393,7 @@ export function AppSidebar({
               isActive(pathname, '/leads') ? styles.mobileNavActive : ''
             }`}
             href="/leads"
+            onNavigate={event => guardNavigation('/leads', event)}
           >
             <span aria-hidden="true">◌</span>
             <small>Leads</small>
@@ -394,6 +406,7 @@ export function AppSidebar({
               isActive(pathname, '/estadisticas') ? styles.mobileNavActive : ''
             }`}
             href="/estadisticas"
+            onNavigate={event => guardNavigation('/estadisticas', event)}
           >
             <span aria-hidden="true">▥</span>
             <small>Estadísticas</small>
