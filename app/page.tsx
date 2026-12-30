@@ -281,8 +281,8 @@ type InboxConversation = {
   historyRestricted?: boolean;
 };
 
-type QueueSettings={mode:'fifo'|'recent'|'mixed';prioritizeExpiry:boolean;takeNextEnabled:boolean};
-const defaultQueueSettings:QueueSettings={mode:'mixed',prioritizeExpiry:true,takeNextEnabled:true};
+type QueueSettings={activeLimit:number;idleMinutes:number;requireAttentionTag:boolean;attentionTags:string[];mode:'fifo'|'recent'|'mixed';prioritizeExpiry:boolean;takeNextEnabled:boolean};
+const defaultQueueSettings:QueueSettings={activeLimit:5,idleMinutes:5,requireAttentionTag:true,attentionTags:['Interesado en comprar','Compra realizada','Pendiente de pago','Seguimiento de venta','Seguimiento de pedido','Cambio o garantía','No interesado','Otros asuntos'],mode:'mixed',prioritizeExpiry:true,takeNextEnabled:true};
 function queueWaitingSince(session:ConversationSession):string|null{
   if(session.restricted || session.context?.read_only_automation===true) return null;
   if(session.attentionStatus==='waiting'&&!session.assignedToUserId) return session.queueWaitSince||session.pendingSince||session.lastCustomerMessageAt||session.lastMessageAt;
@@ -296,7 +296,9 @@ function waitLabel(value:string){
   return elapsed>=60?`${Math.floor(elapsed/60)} h ${elapsed%60} min`:`${elapsed} min`;
 }
 type ReplyAlert={id:string;at:string};
+type WorkRow={session_id:string;channel:string;work_state:'active'|'waiting_customer'|'pending';last_customer_at:string|null;reply_at:string|null;attention_tag:string|null};
 type ApiList = {
+  workload?:WorkRow[]|null;
   personalReplies?:ReplyAlert[];
   queueSettings?: QueueSettings;
   canTakeNext?: boolean;
@@ -1312,6 +1314,16 @@ export default function Home() {
   const [actionLoading, setActionLoading] = useState(false);
   const [queueSettings,setQueueSettings]=useState<QueueSettings>(defaultQueueSettings);
   const [canTakeNext,setCanTakeNext]=useState(false);
+  const [workload,setWorkload]=useState<WorkRow[]>([]);
+  const workloadRef=useRef<WorkRow[]>([]);
+  const [workTab,setWorkTab]=useState<'active'|'waiting_customer'|'pending'|'mine'|'all'>('all');
+  const [attentionFilter,setAttentionFilter]=useState('');
+  const [tagDialog,setTagDialog]=useState<{sessionId:string;name:string}|null>(null);
+  const [tagChoice,setTagChoice]=useState('');
+  const [tagBusy,setTagBusy]=useState(false);
+  const [tagError,setTagError]=useState('');
+  const savedTags=useRef<Record<string,string>>({});
+  const tagResolver=useRef<((value:boolean)=>void)|null>(null);
   const [takingNext,setTakingNext]=useState(false);
   const [replies,setReplies]=useState<ReplyAlert[]>([]);
   const replyFloor=useRef(Date.now()-15*60_000);
@@ -1726,13 +1738,14 @@ export default function Home() {
         throw new Error(data.error || "No se pudo cargar la bandeja.");
       }
 
+      if(data.workload){workloadRef.current=data.workload;setWorkload(data.workload);}
       if(data.personalReplies){
         const own=data.personalReplies;
         const active=activeSessionIdRef.current;
         for(const r of own) if(r.id===active) openedReplies.current.set(r.id,Date.parse(r.at));
         setReplies(own.filter(r=>r.id!==active&&Date.parse(r.at)>(openedReplies.current.get(r.id)??replyFloor.current)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)));
       }
-      if(data.queueSettings) setQueueSettings(data.queueSettings);
+      if(data.queueSettings) setQueueSettings({...defaultQueueSettings,...data.queueSettings});
       setCanTakeNext(data.canTakeNext===true);
       const incoming = (data.sessions ?? []).filter((session) =>
         matchesInboxFilter(session, filter, advisorFilter),
@@ -2070,6 +2083,9 @@ export default function Home() {
      * independientes. Así una actualización silenciosa nunca invalida
      * el clic del usuario.
      */
+    if(!silent&&selected&&selected.session.id!==sessionId){
+      if(!canNavigate(true)||!await ensureAttentionTag())return;
+    }
     if (silent) {
       if (activeSessionIdRef.current !== sessionId) return;
       if (silentConversationBusyRef.current) {
@@ -2467,19 +2483,69 @@ export default function Home() {
     }
   }
 
-  function canNavigate(){
-    if(takingNextRef.current||actionLoading||loadingChat||imageSending||attachmentSending||audioSending||recording||audioBlob||imageFiles.length||attachmentFile){
+  function getAttentionTag(session:ConversationSession){
+    return savedTags.current[session.id]||String(session.context?.mw1_attention_tag||'')||workloadRef.current.find(r=>r.session_id===session.id)?.attention_tag||'';
+  }
+  function showTagDialog():Promise<boolean>{
+    if(!selected||selected.session.attentionStatus!=='human'||selected.historyRestricted)return Promise.resolve(true);
+    if(tagResolver.current)return Promise.resolve(false);
+    const labels=queueSettings.attentionTags;
+    const category=conversationCategory(selected.session);
+    const suggestion=category==='sales'?'Interesado en comprar':category==='service'?'Seguimiento de pedido':'Otros asuntos';
+    setTagChoice(getAttentionTag(selected.session)|| (labels.includes(suggestion)?suggestion:''));
+    setTagError('');setTagDialog({sessionId:selected.session.id,name:customerLabel(selected.session.customerPhone,selected.contact)});
+    return new Promise(resolve=>{tagResolver.current=resolve});
+  }
+  async function ensureAttentionTag(){
+    if(!queueSettings.requireAttentionTag||!selected||selected.session.attentionStatus!=='human'||selected.session.assignedToUserId!==currentUser?.userId||selected.historyRestricted||selected.session.context?.internal_test||selected.session.context?.read_only_automation)return true;
+    if(getAttentionTag(selected.session))return true;
+    const contacted=selected.messages.some(m=>m.authorType==='advisor'&&!m.message?.startsWith('Plantilla enviada:')&&m.messageSource!=='automation'&&m.createdAt&&(!selected.session.takenAt||Date.parse(m.createdAt)>=Date.parse(selected.session.takenAt)-1000));
+    if(!contacted)return true;
+    return showTagDialog();
+  }
+  function dismissTag(accepted:boolean){
+    const resolve=tagResolver.current;tagResolver.current=null;setTagDialog(null);setTagError('');resolve?.(accepted);
+  }
+  async function saveAttentionTag(){
+    if(!tagDialog||!tagChoice||tagBusy)return;
+    setTagBusy(true);setTagError('');
+    try{
+      const response=await fetch('/api/inbox',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'attention_tag',sessionId:tagDialog.sessionId,message:tagChoice})});
+      const data=await readJson(response) as {ok?:boolean;error?:string;tag?:string};
+      if(!response.ok||!data.ok)throw new Error(data.error||'No se pudo guardar la etiqueta.');
+      const id=tagDialog.sessionId,label=data.tag||tagChoice;
+      savedTags.current[id]=label;
+      setSelected(c=>c?.session.id===id?{...c,session:{...c.session,context:{...c.session.context,mw1_attention_tag:label}}}:c);
+      setSessions(list=>list.map(c=>c.id===id?{...c,context:{...c.context,mw1_attention_tag:label}}:c));
+      setWorkload(list=>list.map(r=>r.session_id===id?{...r,attention_tag:label}:r));
+      dismissTag(true);
+    }catch(e){setTagError(e instanceof Error?e.message:'No se pudo guardar.');}
+    finally{setTagBusy(false);}
+  }
+  async function leaveChat(){
+    if(canNavigate()&&await ensureAttentionTag())setSelected(null);
+  }
+  function canNavigate(ignoreClaim=false){
+    if(!ignoreClaim&&takingNextRef.current||actionLoading||loadingChat||imageSending||attachmentSending||audioSending||recording||audioBlob||imageFiles.length||attachmentFile){
       setQueueNote('Termina el envío, la grabación o el adjunto antes de cambiar.');return false;
     }
-    if(message.trim()&&selected){
+    if(!ignoreClaim&&message.trim()&&selected){
       if(!window.confirm('Tienes un borrador. ¿Guardarlo en este chat y continuar?'))return false;
       conversationDraftsRef.current[selected.session.id]=message;
     }
     return true;
   }
   async function goNext(){
-    if(!canNavigate())return;
-    const next=replies.find(r=>r.id!==selected?.session.id);
+    if(!canNavigate()||!await ensureAttentionTag())return;
+    const active=workloadRef.current.filter(r=>r.work_state==='active'&&r.session_id!==selected?.session.id);
+    const reply=replies.find(r=>active.some(x=>x.session_id===r.id));
+    const unseen=active.find(r=>r.reply_at&&Date.parse(r.reply_at)>(openedReplies.current.get(r.session_id)??0));
+    const fallback=active.find(r=>!openedReplies.current.has(r.session_id));
+    const next=reply||(unseen?{id:unseen.session_id,at:unseen.reply_at!}:fallback?{id:fallback.session_id,at:fallback.last_customer_at||new Date().toISOString()}:undefined);
+    if(!next&&workloadRef.current.filter(r=>r.work_state==='active').length>=queueSettings.activeLimit){
+      const target=active[0];if(target){await openConversation(target.session_id);return;}
+      setQueueNote('Capacidad completa. Continúa con tus conversaciones activas.');return;
+    }
     if(!next){if(canTakeNext&&queueSettings.takeNextEnabled)await takeNextConversation();return;}
     takingNextRef.current=true;setTakingNext(true);
     try{
@@ -2497,7 +2563,7 @@ export default function Home() {
       const response=await fetch('/api/inbox',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'take_next'})});
       const data=await readJson(response) as {ok?:boolean;error?:string;sessionId?:string|null;channel?:ConversationChannel};
       if(!response.ok||!data.ok) throw new Error(data.error||'No se pudo tomar la siguiente conversación.');
-      if(!data.sessionId){setQueueNote('No hay conversaciones pendientes disponibles.');return;}
+      if(!data.sessionId){setQueueNote('No hay cupos o conversaciones disponibles. Revisa tus chats activos.');return;}
       if(data.channel==='whatsapp'||data.channel==='instagram'||data.channel==='messenger') setChannelFilter(data.channel);
       setMobileSearch('');setUnreadOnly(false);setAdvisorFilter('');setFilter('all');setCategoryFilter('all');
       await openConversation(data.sessionId);
@@ -2508,6 +2574,7 @@ export default function Home() {
 
   async function runAction(action: "take" | "close" | "resume_ai" | "message") {
     if (!selected) return;
+    if((action==='close'||action==='resume_ai')&&!await ensureAttentionTag())return;
 
     const sessionId = selected.session.id;
     const cleanMessage = message.trim();
@@ -2722,6 +2789,7 @@ export default function Home() {
   }
 
   async function confirmTransfer() {
+    if(!await ensureAttentionTag())return;
     if (!selected || !transferTargetUserId) return;
     const sessionId = selected.session.id;
 
@@ -4477,7 +4545,12 @@ export default function Home() {
   }, [availableChannels]);
 
   // The selected tab is authoritative even while its network refresh is in flight.
+  const activeCount=workload.filter(r=>r.work_state==='active').length;
+  const waitingCount=workload.filter(r=>r.work_state==='waiting_customer').length;
+  const ownPendingCount=workload.filter(r=>r.work_state==='pending').length;
   const visibleSessions = sessions.filter((session) =>
+    (workTab==='all'||workload.some(r=>r.session_id===session.id&&(workTab==='mine'||r.work_state===workTab))||workTab==='pending'&&needsAdvisorQueue(session))&&
+    (!attentionFilter||getAttentionTag(session)===attentionFilter||session.contact?.tags?.includes(attentionFilter))&&
     matchesInboxFilter(session, filter, advisorFilter) &&
     (categoryFilter === "all" || conversationCategory(session) === categoryFilter),
   );
@@ -4514,9 +4587,9 @@ export default function Home() {
       return (Date.parse(queueWaitingSince(a)||a.lastMessageAt)-Date.parse(queueWaitingSince(b)||b.lastMessageAt))||recent;
     });
 
-  const replyTarget=replies.find(r=>r.id!==selected?.session.id);
+  const replyTarget=replies.find(r=>r.id!==selected?.session.id&&workload.some(w=>w.session_id===r.id&&w.work_state==='active'));
   const replySession=replyTarget?sessions.find(s=>s.id===replyTarget.id&&!s.restricted):null;
-  const nextControl=(inside:boolean)=> replyTarget||canTakeNext&&queueSettings.takeNextEnabled ? (
+  const nextControl=(inside:boolean)=> replyTarget||activeCount>0||canTakeNext&&queueSettings.takeNextEnabled ? (
     <button className="mw-next" type="button" disabled={takingNext||actionLoading||loadingChat} onClick={()=>void goNext()} aria-label={replyTarget?'Abrir respuesta de cliente':'Tomar siguiente conversación'}>
       {takingNext?'Abriendo…':replyTarget?'Siguiente ('+replies.length+')':inside?'Siguiente →':'Iniciar →'}
     </button>):null;
@@ -4548,6 +4621,14 @@ export default function Home() {
       className={`chatpro-shell ${selected ? "mobile-conversation-shell" : ""}`}
     >
       <style>{`
+      .mw-workload{padding:6px 10px;display:grid;gap:5px;font-size:12px;border-bottom:1px solid #e7edf0}
+      .mw-worktabs{display:flex;gap:4px;overflow-x:auto}
+      .mw-worktabs button{flex:1;white-space:nowrap;border:1px solid #dfe5e8;background:#fff;color:#253349;border-radius:9px;padding:7px;font-size:11px;cursor:pointer}
+      .mw-worktabs button[aria-pressed=true]{background:#ffcf32;border-color:#ffcf32;font-weight:700}
+      .mw-tag-overlay{position:fixed;inset:0;z-index:100000;background:#17203366;display:flex;align-items:center;justify-content:center;padding:12px}
+      .mw-tag-dialog{background:white;border-radius:15px;width:min(440px,100%);max-height:85dvh;overflow:auto;padding:18px;color:#172033;display:grid;gap:9px}
+      .mw-tag-option{background:white;border:1px solid #dfe5e8;border-radius:9px;text-align:left;padding:11px;color:#172033;cursor:pointer}
+      .mw-tag-option[aria-pressed=true]{background:#e0f4e6;border-color:#15803d;font-weight:700}
       .mw-next{flex:none;background:#ffcf32;color:#172033;border:0;border-radius:10px;padding:9px 11px;font:600 13px system-ui;min-height:38px;cursor:pointer}
       .mw-next:disabled{opacity:.6}
       .mw-context{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 12px;font-size:12px;background:#fff}
@@ -4575,6 +4656,13 @@ export default function Home() {
       .chatpro-shell .filter-chip{padding:6px 10px!important;min-height:32px!important}
       .chatpro-shell .conversation-search{margin:5px 10px!important;min-height:36px!important}
       }`}</style>
+      {tagDialog?<div className="mw-tag-overlay"><section className="mw-tag-dialog" role="dialog" aria-modal="true" aria-label="Etiqueta de atención">
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong>Etiqueta de atención</strong><button type="button" disabled={tagBusy} onClick={()=>dismissTag(false)} aria-label="Cancelar">×</button></div>
+        <span>{tagDialog.name}</span>
+        {queueSettings.attentionTags.map(tag=><button key={tag} type="button" className="mw-tag-option" aria-pressed={tagChoice===tag} onClick={()=>setTagChoice(tag)}>{tag}</button>)}
+        {tagError?<span role="alert" style={{color:'#b42318'}}>{tagError}</span>:null}
+        <button type="button" autoFocus className="mw-next" disabled={!tagChoice||tagBusy} onClick={()=>void saveAttentionTag()}>{tagBusy?'Guardando…':'Guardar y continuar'}</button>
+      </section></div>:null}
       {queueNote?<div className="mw-note" role="status">{queueNote}</div>:null}
       <AppSidebar
         companyName={currentUser?.companyName ?? "Empresa"}
@@ -4635,7 +4723,7 @@ export default function Home() {
                       selected.contact,
                     ) !== item.channel
                   ) {
-                    setSelected(null);
+                    void leaveChat();
                   }
                 }}
               >
@@ -4964,6 +5052,10 @@ export default function Home() {
               </button>
             </div>
 
+            <div className="mw-workload">
+              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong>{activeCount}/{queueSettings.activeLimit} activos</strong><select aria-label="Filtrar por etiqueta" value={attentionFilter} onChange={e=>setAttentionFilter(e.target.value)} style={{maxWidth:'60%',fontSize:12}}><option value="">Etiquetas</option>{[...new Set([...queueSettings.attentionTags,...tagDefinitions.map(t=>t.name)])].map(t=><option key={t} value={t}>{t}</option>)}</select></div>
+              <div className="mw-worktabs">{([{key:'active',name:'Activos '+activeCount},{key:'waiting_customer',name:'Espera '+waitingCount},{key:'pending',name:'Pend. '+ownPendingCount},{key:'mine',name:'Mis chats'},{key:'all',name:'Todos'}] as const).map(t=><button key={t.key} type="button" aria-pressed={workTab===t.key} onClick={()=>{setWorkTab(t.key);setFilter('all');setAdvisorFilter('');setUnreadOnly(false);setCategoryFilter('all')}}>{t.name}</button>)}</div>
+            </div>
             {showOrder&&filter==='all'&&!unreadOnly ? <label style={{display:'flex',alignItems:'center',gap:8,margin:'0 12px 8px',fontSize:12}}>Orden <select value={allOrder} onChange={e=>setAllOrder(e.target.value==='recent'?'recent':'company')} aria-label="Orden de la bandeja"><option value="company">Cola de la empresa</option><option value="recent">Más recientes</option></select></label>:null}
             <label className="conversation-search">
               <span aria-hidden="true">⌕</span>
@@ -5204,6 +5296,7 @@ export default function Home() {
                             (session.lastCustomerMessageAt?"Ver mensaje en el historial":"Sin vista previa")}
                       </span>
 
+                      {getAttentionTag(session)?<span title="Etiqueta de atención" style={{fontSize:11,color:'#17663c',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{getAttentionTag(session)}</span>:null}
                       {showWait && waitSince && !serviceWindow ? <span style={{fontSize:11,fontWeight:600,color:waitMinutes>=720?'#b42318':waitMinutes>=180?'#a34b00':waitMinutes>=60?'#855700':'#24734a'}} title={`Primer mensaje pendiente: ${formatDate(waitSince)}`}>
                         Espera {waitLabel(waitSince)}
                       </span>:null}
@@ -5286,7 +5379,7 @@ export default function Home() {
                     <button
                       className="mobile-back-button"
                       type="button"
-                      onClick={() => setSelected(null)}
+                      onClick={() => void leaveChat()}
                       aria-label="Volver a la lista de chats"
                       title="Volver a chats"
                     >
@@ -5367,7 +5460,7 @@ export default function Home() {
                               role="menuitem"
                               onClick={() => {
                                 setMobileActionsOpen(false);
-                                window.location.assign("/clientes");
+                                void ensureAttentionTag().then(ok=>{if(ok)window.location.assign("/clientes")});
                               }}
                             >
                               Ir a Clientes
@@ -5551,6 +5644,7 @@ export default function Home() {
                 </header>
 
                 <div className="mw-context">
+                  {showHumanActions&&selected.session.assignedToUserId===currentUser?.userId?<button type="button" onClick={()=>void showTagDialog()} title="Cambiar etiqueta de atención">🏷 {getAttentionTag(selected.session)||'Etiquetar'}</button>:null}
                   {selectedWindow?<details key={'clock'+selected.session.id} className={'service-window-badge '+selectedWindow.tone}><summary>{selectedWindow.label}</summary>{selectedWindow.detail}</details>:null}
                   <div role="status" aria-live="polite">{replyTarget?<button type="button" disabled={takingNext||loadingChat} onClick={()=>void goNext()}>{replySession?customerLabel(replySession.customerPhone,replySession.contact):'Un cliente'} respondió · Abrir →</button>:null}</div>
                 {(() => {
