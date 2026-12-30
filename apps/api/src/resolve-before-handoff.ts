@@ -15,7 +15,7 @@ export function simpleTrackingQuestion(message: string): boolean {
   const text=normalize(message);
   // Don't treat complaints, alternate orders, or a request for a person
   // as a routine tracking inquiry.
-  if (/\b(?:otro|otra|distinto|diferente|no|nunca|reclamo|queja|problema|perdido|devuelto|equivocado|cambio|devolucion|asesor|asesora|humano|cancelar|urgente|demora|retraso|ayer|hace)\b/.test(text) || /\d|@|https?:/.test(text)) return false;
+  if (/\b(?:otro|otra|distinto|diferente|no|nunca|reclamo|queja|problema|perdido|devuelto|equivocado|cambi\w*|devol\w*|asesor|asesora|humano|cancel\w*|urgente|demora|retraso|ayer|hace|tambien|ademas|pero|pagu\w*|pago|valor|precio)\b/.test(text) || /\d|@|https?:/.test(text)) return false;
   return /\b(?:rastre\w*|seguimiento|guia|transportadora)\b/.test(text) || /\b(?:donde esta|estado de|ya enviaron|ya despacharon) (?:mi |el )?pedido\b/.test(text);
 }
 
