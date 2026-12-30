@@ -234,7 +234,7 @@ export async function POST(request: NextRequest) {
     }
 
     const suffix =
-      action === 'take'
+      action === 'attention_tag' ? 'attention-tag' : action === 'take'
         ? 'take'
         : action === 'transfer'
           ? 'transfer'
