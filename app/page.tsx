@@ -1321,6 +1321,8 @@ export default function Home() {
   const [tagDialog,setTagDialog]=useState<{sessionId:string;name:string}|null>(null);
   const [tagChoice,setTagChoice]=useState('');
   const [tagBusy,setTagBusy]=useState(false);
+  const [tagCatalogLoading,setTagCatalogLoading]=useState(false);
+  const [tagCatalogReady,setTagCatalogReady]=useState(false);
   const [tagError,setTagError]=useState('');
   const savedTags=useRef<Record<string,string>>({});
   const tagResolver=useRef<((value:boolean)=>void)|null>(null);
@@ -2489,12 +2491,24 @@ export default function Home() {
   function showTagDialog():Promise<boolean>{
     if(!selected||selected.session.attentionStatus!=='human'||selected.historyRestricted)return Promise.resolve(true);
     if(tagResolver.current)return Promise.resolve(false);
-    const labels=queueSettings.attentionTags;
-    const category=conversationCategory(selected.session);
-    const suggestion=category==='sales'?'Interesado en comprar':category==='service'?'Seguimiento de pedido':'Otros asuntos';
-    setTagChoice(getAttentionTag(selected.session)|| (labels.includes(suggestion)?suggestion:''));
+    const existing=getAttentionTag(selected.session);
+    setTagChoice('');setTagCatalogReady(false);
     setTagError('');setTagDialog({sessionId:selected.session.id,name:customerLabel(selected.session.customerPhone,selected.contact)});
-    return new Promise(resolve=>{tagResolver.current=resolve});
+    const result=new Promise<boolean>(resolve=>{tagResolver.current=resolve});
+    void refreshAttentionCatalog(existing);
+    return result;
+  }
+  async function refreshAttentionCatalog(existing=''){
+    const resolver=tagResolver.current;
+    if(!resolver)return;
+    setTagCatalogLoading(true);setTagCatalogReady(false);setTagError('');
+    const definitions=await loadContactTags();
+    if(tagResolver.current!==resolver)return;
+    setTagCatalogLoading(false);
+    if(definitions===null){setTagError('No se pudieron consultar las etiquetas de tu empresa. Intenta nuevamente.');return;}
+    const active=definitions.filter(t=>t.isActive);
+    setTagChoice(current=>active.some(t=>t.name===current)?current:active.some(t=>t.name===existing)?existing:'');
+    setTagCatalogReady(true);
   }
   async function ensureAttentionTag(){
     if(!queueSettings.requireAttentionTag||!selected||selected.session.attentionStatus!=='human'||selected.session.assignedToUserId!==currentUser?.userId||selected.historyRestricted||selected.session.context?.internal_test||selected.session.context?.read_only_automation)return true;
@@ -2507,12 +2521,12 @@ export default function Home() {
     const resolve=tagResolver.current;tagResolver.current=null;setTagDialog(null);setTagError('');resolve?.(accepted);
   }
   async function saveAttentionTag(){
-    if(!tagDialog||!tagChoice||tagBusy)return;
+    if(!tagDialog||!tagChoice||tagBusy||!tagCatalogReady||!tagDefinitions.some(t=>t.isActive&&t.name===tagChoice))return;
     setTagBusy(true);setTagError('');
     try{
       const response=await fetch('/api/inbox',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'attention_tag',sessionId:tagDialog.sessionId,message:tagChoice})});
-      const data=await readJson(response) as {ok?:boolean;error?:string;tag?:string};
-      if(!response.ok||!data.ok)throw new Error(data.error||'No se pudo guardar la etiqueta.');
+      const data=await readJson(response) as {ok?:boolean;error?:string;message?:string;tag?:string};
+      if(!response.ok||!data.ok)throw new Error(data.message||data.error||'No se pudo guardar la etiqueta.');
       const id=tagDialog.sessionId,label=data.tag||tagChoice;
       savedTags.current[id]=label;
       setSelected(c=>c?.session.id===id?{...c,session:{...c.session,context:{...c.session.context,mw1_attention_tag:label}}}:c);
@@ -4132,7 +4146,7 @@ export default function Home() {
     addContactTag(name);
   }
 
-  async function loadContactTags() {
+  async function loadContactTags():Promise<ContactTagDefinition[]|null> {
     try {
       const response = await fetch("/api/contact-tags", {
         cache: "no-store",
@@ -4152,13 +4166,13 @@ export default function Home() {
         );
         setTagDefinitions([]);
         setCanManageTags(false);
-        return;
+        return null;
       }
 
-      setTagDefinitions(
-        Array.isArray(data.tags) ? data.tags : [],
-      );
+      const definitions=Array.isArray(data.tags)?data.tags:[];
+      setTagDefinitions(definitions);
       setCanManageTags(Boolean(data.canManageTags));
+      return definitions;
     } catch (caught) {
       setError(
         caught instanceof Error
@@ -4167,6 +4181,7 @@ export default function Home() {
       );
       setTagDefinitions([]);
       setCanManageTags(false);
+      return null;
     }
   }
 
@@ -4661,9 +4676,11 @@ export default function Home() {
       {tagDialog?<div className="mw-tag-overlay"><section className="mw-tag-dialog" role="dialog" aria-modal="true" aria-label="Etiqueta de atención">
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong>Etiqueta de atención</strong><button type="button" disabled={tagBusy} onClick={()=>dismissTag(false)} aria-label="Cancelar">×</button></div>
         <span>{tagDialog.name}</span>
-        {queueSettings.attentionTags.map(tag=><button key={tag} type="button" className="mw-tag-option" aria-pressed={tagChoice===tag} onClick={()=>setTagChoice(tag)}>{tag}</button>)}
+        {tagCatalogLoading?<span role="status">Cargando etiquetas de la empresa…</span>:null}
+        {tagCatalogReady?tagDefinitions.filter(t=>t.isActive).map(tag=><button key={tag.id} type="button" className="mw-tag-option" aria-pressed={tagChoice===tag.name} disabled={tagBusy} onClick={()=>setTagChoice(tag.name)}><span className={`contact-tag-chip contact-tag-color-${tag.color}`}>{tag.name}</span></button>):null}
         {tagError?<span role="alert" style={{color:'#b42318'}}>{tagError}</span>:null}
-        <button type="button" autoFocus className="mw-next" disabled={!tagChoice||tagBusy} onClick={()=>void saveAttentionTag()}>{tagBusy?'Guardando…':'Guardar y continuar'}</button>
+        {!tagCatalogLoading&&(!tagCatalogReady||tagError)?<button type="button" disabled={tagBusy} onClick={()=>void refreshAttentionCatalog()}>Actualizar etiquetas</button>:null}
+        {tagCatalogReady&&!tagDefinitions.some(t=>t.isActive)?<><span>Esta empresa no tiene etiquetas activas. Un administrador puede crearlas en Configuración → Cola de atención.</span><button type="button" className="mw-next" onClick={()=>dismissTag(true)}>Continuar sin etiqueta</button></>:<button type="button" className="mw-next" disabled={!tagCatalogReady||!tagChoice||tagBusy||tagCatalogLoading} onClick={()=>void saveAttentionTag()}>{tagBusy?'Guardando…':'Guardar y continuar'}</button>}
       </section></div>:null}
       {queueNote?<div className="mw-note" role="status">{queueNote}</div>:null}
       <AppSidebar
@@ -5054,7 +5071,7 @@ export default function Home() {
             </div>
 
             <div className="mw-workload">
-              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong title={`${queueSettings.activeLimit} cupos automáticos + 3 manuales de excepción`}>{activeCount}/{queueSettings.activeLimit+3} activos</strong><select aria-label="Filtrar por etiqueta" value={attentionFilter} onChange={e=>setAttentionFilter(e.target.value)} style={{maxWidth:'60%',fontSize:12}}><option value="">Etiquetas</option>{[...new Set([...queueSettings.attentionTags,...tagDefinitions.map(t=>t.name)])].map(t=><option key={t} value={t}>{t}{workload.some(r=>r.attention_tag===t)?' ('+workload.filter(r=>r.attention_tag===t).length+')':''}</option>)}</select></div>
+              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong title={`${queueSettings.activeLimit} cupos automáticos + 3 manuales de excepción`}>{activeCount}/{queueSettings.activeLimit+3} activos</strong><select aria-label="Filtrar por etiqueta" value={attentionFilter} onChange={e=>setAttentionFilter(e.target.value)} style={{maxWidth:'60%',fontSize:12}}><option value="">Etiquetas</option>{[...new Set([...tagDefinitions.filter(t=>t.isActive).map(t=>t.name),...workload.flatMap(r=>r.attention_tag?[r.attention_tag]:[]),...sessions.flatMap(r=>getAttentionTag(r)?[getAttentionTag(r)]:[])])].map(t=><option key={t} value={t}>{t}{tagDefinitions.some(d=>d.isActive&&d.name===t)?'':' (histórica)'}{workload.some(r=>r.attention_tag===t)?' ('+workload.filter(r=>r.attention_tag===t).length+')':''}</option>)}</select></div>
               <div className="mw-worktabs">{([{key:'active',name:'Activos '+activeCount},{key:'waiting_customer',name:'Espera '+waitingCount},{key:'pending',name:'Pend. '+ownPendingCount},{key:'mine',name:'Mis chats'},{key:'all',name:'Todos'}] as const).map(t=><button key={t.key} type="button" aria-pressed={workTab===t.key} onClick={()=>{setWorkTab(t.key);setFilter('all');setAdvisorFilter('');setUnreadOnly(false);setCategoryFilter('all')}}>{t.name}</button>)}</div>
             </div>
             {showOrder&&filter==='all'&&!unreadOnly ? <label style={{display:'flex',alignItems:'center',gap:8,margin:'0 12px 8px',fontSize:12}}>Orden <select value={allOrder} onChange={e=>setAllOrder(e.target.value==='recent'?'recent':'company')} aria-label="Orden de la bandeja"><option value="company">Cola de la empresa</option><option value="recent">Más recientes</option></select></label>:null}
