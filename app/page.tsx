@@ -2585,6 +2585,11 @@ export default function Home() {
     attentionVisitRef.current=null;
     activeSessionIdRef.current='';
     setSelected(null);
+    const url=new URL(window.location.href);
+    if(url.searchParams.has('session')){
+      url.searchParams.delete('session');
+      window.history.replaceState(window.history.state,'',url);
+    }
     return true;
   }
   async function beforeSidebarNavigate(href:string){
@@ -5479,7 +5484,7 @@ export default function Home() {
                               role="menuitem"
                               onClick={() => {
                                 setMobileActionsOpen(false);
-                                void ensureAttentionTag().then(ok=>{if(ok)window.location.assign("/clientes")});
+                                void beforeSidebarNavigate('/clientes').then(ok=>{if(ok)window.location.assign("/clientes")});
                               }}
                             >
                               Ir a Clientes
