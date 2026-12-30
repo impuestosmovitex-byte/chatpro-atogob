@@ -123,6 +123,7 @@ export class MetaSocialInboxService {
       limit?: number;
       search?: string;
       advisorUserId?: string;
+      queueIds?: string[];
     } = {},
   ): Promise<SocialSessionSummary[]> {
     const client = this.supabaseService.getClient();
@@ -137,6 +138,7 @@ export class MetaSocialInboxService {
     const advisorUserId =
       (options.advisorUserId ?? '').trim();
 
+    const buildQuery = () => {
     let query = client
       .from('social_conversation_sessions')
       .select(
@@ -198,10 +200,14 @@ export class MetaSocialInboxService {
       }
     }
 
-    const { data: sessionRows, error: sessionError } =
-      await query
-        .order('last_message_at', { ascending: false })
-        .limit(safeLimit);
+    return query;
+    };
+    const [recentResult,priorityResult] = await Promise.all([
+      buildQuery().order('last_message_at',{ascending:false}).limit(safeLimit),
+      options.queueIds?.length ? buildQuery().in('id',options.queueIds) : Promise.resolve({data:[],error:null}),
+    ]);
+    const sessionRows=Array.from(new Map([...(recentResult.data??[]),...(priorityResult.data??[])].map((row:any)=>[row.id,row])).values());
+    const sessionError=recentResult.error||priorityResult.error;
 
     if (sessionError) {
       throw new Error(
@@ -593,6 +599,7 @@ export class MetaSocialInboxService {
       userId: string;
       fullName: string;
     },
+    expected?: { attentionStatus:string; assignedToUserId:string|null },
   ) {
     const userId = advisor.userId.trim();
     const fullName = advisor.fullName.trim();
@@ -603,7 +610,7 @@ export class MetaSocialInboxService {
 
     const now = new Date().toISOString();
 
-    const { error } = await this.supabaseService
+    let claimQuery = this.supabaseService
       .getClient()
       .from('social_conversation_sessions')
       .update({
@@ -616,11 +623,14 @@ export class MetaSocialInboxService {
       })
       .eq('id', sessionId)
       .eq('company_id', company.id);
-
-    if (error) {
-      throw new Error(
-        `No se pudo tomar la conversación social: ${error.message}`,
-      );
+    if(expected){
+      claimQuery=claimQuery.eq('attention_status',expected.attentionStatus);
+      claimQuery=expected.assignedToUserId?claimQuery.eq('assigned_to_user_id',expected.assignedToUserId):claimQuery.is('assigned_to_user_id',null);
+      const {data,error}=await claimQuery.select('id').maybeSingle();
+      if(error||!data) throw new Error('La conversación cambió de estado o ya fue tomada por otro asesor.');
+    } else {
+      const {error}=await claimQuery;
+      if(error) throw new Error(`No se pudo tomar la conversación social: ${error.message}`);
     }
 
     // Only the updated session state is needed for the take response;

@@ -1,0 +1,39 @@
+name: MW1 FIFO queue safety
+on:
+  pull_request:
+    paths:
+      - 'apps/api/src/inbox-queue*'
+      - 'apps/api/src/inbox.controller.ts'
+      - 'apps/api/src/conversation-memory.service.ts'
+      - 'apps/api/src/meta-social-inbox.service.ts'
+      - 'app/page.tsx'
+      - 'app/configuracion/**'
+      - 'supabase/migrations/*inbox_queue*'
+      - '.github/workflows/mw1-inbox-queue.yml'
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+      - run: npm ci
+      - run: npm test -- --runInBand inbox-queue mw1-multichannel-conversation-simulations mw1-social-channel-parity preventive-followup explicit-conversation-closure resolve-before-handoff
+      - run: npm run build
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run build
