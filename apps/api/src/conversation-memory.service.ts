@@ -1032,6 +1032,13 @@ export class ConversationMemoryService {
     if(waResult.error||socialResult.error)throw new Error('No se pudo consultar la cola de la empresa.');
     const waitingRows=[...(waResult.data??[]).map((r:any)=>({...r,channel:'whatsapp'})),...(socialResult.data??[]).map((r:any)=>({...r,context:r.agent_context}))].sort((a,b)=>ordered.findIndex((r:any)=>r.session_id===a.id)-ordered.findIndex((r:any)=>r.session_id===b.id));
 
+    const areaResult=await client.from('advisor_service_areas').select('area_id,service_areas!inner(id,name,area_type,is_active)').eq('company_id',companyId).eq('user_id',advisor.userId);
+    if(areaResult.error)return 0;
+    const eligibleAreas=(areaResult.data??[]).flatMap((row:any)=>{
+      const a=Array.isArray(row.service_areas)?row.service_areas[0]:row.service_areas;
+      return a?.is_active&&a.id&&a.name?[{id:String(a.id),name:String(a.name),areaType:a.area_type==='sales'||a.area_type==='service'?a.area_type:null}]:[];
+    });
+    if(!eligibleAreas.length)return 0;
     let assigned = 0;
 
     for (const row of waitingRows ?? []) {
@@ -1043,26 +1050,11 @@ export class ConversationMemoryService {
           ? row.context as JsonObject
           : {};
       if(context.mw1_requeue_by===advisor.userId && Date.now()-Date.parse(String(context.mw1_requeue_at))<5*60_000)continue;
-      const area = await this.resolveWaitingAreaForAdvisor(
-        companyId,
-        context,
-        advisor.userId,
-      );
-
-      if (!area) {
-        continue;
-      }
-
-      const canReceive =
-        await this.advisorCanReceiveArea(
-          companyId,
-          area.id,
-          advisor.userId,
-        );
-
-      if (!canReceive) {
-        continue;
-      }
+      const selectedArea=this.readSelectedServiceArea(context);
+      const category=String(context.conversation_category??'');
+      const matches=selectedArea?eligibleAreas.filter(a=>a.id===selectedArea.id):category==='sales'||category==='service'?eligibleAreas.filter(a=>a.areaType===category):eligibleAreas;
+      const area=matches.length===1?matches[0]:null;
+      if(!area)continue;
 
       const selectedAdvisor = {
         userId: advisor.userId.trim(),
