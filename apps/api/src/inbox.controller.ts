@@ -264,7 +264,11 @@ export class InboxController {
     const profile=await this.conversationMemoryService.getCompanyProfile(this.requiredCompany(company));
     const actor=await this.actor(sessionType,userId,fullName,headerCompanyId,roleKey,profile.id);
     const tag=typeof body.message==='string'?body.message.trim():'';
-    if(!readQueueSettings(profile.settings?.inbox_queue).attentionTags.includes(tag)) throw new BadRequestException('Selecciona una etiqueta de la empresa.');
+    if(!tag||tag.length>60) throw new BadRequestException('Selecciona una etiqueta válida de la empresa.');
+    const {data:definition,error:definitionError}=await this.supabaseService.getClient()
+      .from('contact_tag_definitions').select('name').eq('company_id',profile.id).eq('name',tag).eq('is_active',true).maybeSingle();
+    if(definitionError) throw new BadRequestException('No se pudieron verificar las etiquetas de la empresa.');
+    if(!definition) throw new BadRequestException('Esta etiqueta ya no está activa en tu empresa. Actualiza la lista y selecciona otra.');
     const social=await this.metaSocialInboxService.getConversation({id:profile.id,slug:profile.slug,name:profile.name},sessionId,'','','20');
     const conversation=social??await this.conversationMemoryService.getInboxConversation(profile.slug,sessionId,'','','20');
     this.assertManageOwn(actor,conversation.session,'inbox.reply');
