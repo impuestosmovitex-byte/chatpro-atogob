@@ -4172,6 +4172,8 @@ export class WhatsappWebhookController {
     const activeAreas =
       await this.conversationMemoryService.listActiveServiceAreas(profile.id);
 
+    const queuePrefs=profile.settings.inbox_queue as {areaButtons?:boolean}|undefined;
+    const showOther=queuePrefs?.areaButtons!==false && activeAreas.length>0 && activeAreas.length<3 && !activeAreas.some(a=>/^otros?\b/i.test(a.name));
     if (['menu', 'menú', 'inicio', 'volver'].includes(cleanText)) {
       const nextContext = this.startFreshAreaMenuContext(session.context);
 
@@ -4184,6 +4186,11 @@ export class WhatsappWebhookController {
     }
 
     if (session.stage === 'main' || session.stage === 'area_menu') {
+      if(showOther && (cleanText==='otros asuntos'||cleanText==='otros'||cleanText===String(activeAreas.length+1))){
+        const context={...session.context,conversation_category:'other',conversation_category_updated_at:new Date().toISOString(),service_area:null};
+        await this.conversationMemoryService.updateSession(session.id,{stage:'active',context});
+        return 'Cuéntame qué necesitas para poder ayudarte.';
+      }
       const explicitArea = this.resolveServiceAreaChoice(
         activeAreas,
         cleanText,
@@ -4202,6 +4209,7 @@ export class WhatsappWebhookController {
         return this.buildServiceAreaMenu(profile, activeAreas, session);
       }
 
+      const category=selectedArea.areaType ?? (/postventa|servicio|soporte|pedido/i.test(selectedArea.name)?'service':/venta|comercial|compra/i.test(selectedArea.name)?'sales':'other');
       const selectedSession =
         await this.conversationMemoryService.updateSession(
           session.id,
@@ -4209,9 +4217,9 @@ export class WhatsappWebhookController {
             stage: 'active',
             context: {
               ...session.context,
-              ...(selectedArea.areaType
+              ...(category
                 ? {
-                    conversation_category: selectedArea.areaType,
+                    conversation_category: category,
                     conversation_category_updated_at:
                       new Date().toISOString(),
                   }
@@ -4538,7 +4546,7 @@ export class WhatsappWebhookController {
     return (
       areas.find((area) => {
         const name = area.name.toLowerCase();
-        return cleanText === name || cleanText.includes(name);
+        return cleanText === name.trim();
       }) ?? null
     );
   }
@@ -5998,10 +6006,13 @@ export class WhatsappWebhookController {
       return welcome;
     }
 
-    const options = areas
+    const enabled=(profile.settings.inbox_queue as {areaButtons?:boolean}|undefined)?.areaButtons!==false;
+    const choices=enabled && areas.length<3 && !areas.some(a=>/^otros?\b/i.test(a.name)) ? [...areas,{name:'Otros asuntos'}] : areas;
+    const options = choices
       .map((area, index) => `${index + 1}. ${area.name}`)
       .join('\n');
 
+    if(!enabled) return `${welcome}\n\n${options}\n\nResponde con el número o nombre del área.`;
     return `${welcome}\n\n${options}\n\nRespóndeme con el número o el nombre de la opción.`;
   }
 
