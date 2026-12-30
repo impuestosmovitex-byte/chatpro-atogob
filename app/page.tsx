@@ -1323,6 +1323,21 @@ export default function Home() {
   const workloadRef=useRef<WorkRow[]>([]);
   const [workTab,setWorkTab]=useState<'active'|'waiting_customer'|'pending'|'mine'|'all'>('all');
   const [attentionFilter,setAttentionFilter]=useState('');
+  const [closeDialog,setCloseDialog]=useState<{sessionId:string;name:string;lastMessageAt:string}|null>(null);
+  const [closeOutcome,setCloseOutcome]=useState('');
+  const [closeTag,setCloseTag]=useState('');
+  const [closeCatalog,setCloseCatalog]=useState<ContactTagDefinition[]|null>(null);
+  const [closeCatalogError,setCloseCatalogError]=useState(false);
+  const closeResolver=useRef<((v:{result:string;tag:string;lastMessageAt:string}|null)=>void)|null>(null);
+  const [advancingAfterClose,setAdvancingAfterClose]=useState(false);
+  const [waitingForNext,setWaitingForNext]=useState(false);
+  useEffect(()=>{
+    if(!waitingForNext||actionLoading||takingNextRef.current)return;
+    const next=workload.find(r=>r.work_state==='active');
+    if(!next)return;
+    takingNextRef.current=true;
+    void openConversation(next.session_id,false,'',true).then(opened=>{if(opened)setWaitingForNext(false);}).finally(()=>{takingNextRef.current=false;});
+  },[waitingForNext,workload,actionLoading]);
   const [tagDialog,setTagDialog]=useState<{sessionId:string;name:string}|null>(null);
   const [tagChoice,setTagChoice]=useState('');
   const [tagBusy,setTagBusy]=useState(false);
@@ -2062,10 +2077,10 @@ export default function Home() {
 
   const HISTORY_PAGE_SIZE = 120;
 
-  function removeClosedConversation(sessionId: string) {
+  function removeClosedConversation(sessionId: string,keepChat=false) {
     // A successful close is definitive; never re-open that chat just to refresh it.
     setSessions((current) => current.filter((item) => item.id !== sessionId));
-    if (activeSessionIdRef.current === sessionId) {
+    if (!keepChat && activeSessionIdRef.current === sessionId) {
       activeSessionIdRef.current = "";
       setSelected((current) =>
         current?.session.id === sessionId ? null : current,
@@ -2086,17 +2101,18 @@ export default function Home() {
     sessionId: string,
     silent = false,
     afterCreatedAt = "",
+    skipNavigation = false,
   ) {
     /*
      * El polling automático y la navegación manual usan solicitudes
      * independientes. Así una actualización silenciosa nunca invalida
      * el clic del usuario.
      */
-    if(!silent&&selected&&selected.session.id!==sessionId){
+    if(!skipNavigation&&!silent&&selected&&selected.session.id!==sessionId){
       if(!canNavigate(takingNextRef.current)||!await ensureAttentionTag())return;
     }
     if (silent) {
-      if (activeSessionIdRef.current !== sessionId) return;
+      if (takingNextRef.current || activeSessionIdRef.current !== sessionId) return;
       if (silentConversationBusyRef.current) {
         return;
       }
@@ -2296,6 +2312,7 @@ export default function Home() {
       }
 
       setError("");
+      return true;
     } catch (caught) {
       if (caught instanceof Error && caught.name === "AbortError") {
         return;
@@ -2593,11 +2610,39 @@ export default function Home() {
     finally{takingNextRef.current=false;setTakingNext(false);}
   }
 
+  async function refreshClosureCatalog(){
+    setCloseCatalog(null);setCloseCatalogError(false);
+    const catalog=await loadContactTags();
+    if(!closeResolver.current)return;
+    if(catalog===null){setCloseCatalogError(true);return;}
+    setCloseCatalog(catalog.filter(t=>t.isActive));
+  }
+  function requestClosure():Promise<{result:string;tag:string;lastMessageAt:string}|null>{
+    if(!selected||closeResolver.current)return Promise.resolve(null);
+    setCloseOutcome('');setCloseTag('');setCloseCatalog(null);setCloseCatalogError(false);
+    setCloseDialog({sessionId:selected.session.id,name:customerLabel(selected.session.customerPhone,selected.contact),lastMessageAt:selected.session.lastMessageAt});
+    const p=new Promise<{result:string;tag:string;lastMessageAt:string}|null>(resolve=>{closeResolver.current=resolve;});
+    void refreshClosureCatalog();
+    return p;
+  }
+  function finishClosureDialog(confirmed:boolean){
+    if(confirmed&&(!closeDialog||!closeOutcome||!closeCatalog||closeCatalog.length&&!closeCatalog.some(t=>t.name===closeTag)))return;
+    const resolve=closeResolver.current;closeResolver.current=null;setCloseDialog(null);
+    resolve?.(confirmed&&closeDialog?{result:closeOutcome,tag:closeTag,lastMessageAt:closeDialog.lastMessageAt}:null);
+  }
   async function runAction(action: "take" | "close" | "resume_ai" | "message") {
-    if (!selected) return;
-    if((action==='close'||action==='resume_ai')&&!await ensureAttentionTag())return;
-
+    if (!selected || actionLoading || advancingAfterClose) return;
+    if(action==='resume_ai'&&!await ensureAttentionTag())return;
     const sessionId = selected.session.id;
+    let disposition:{result:string;tag:string;lastMessageAt:string}|null=null;
+    if(action==='close'){
+      if(loadingChat||imageSending||attachmentSending||audioSending||recording||audioBlob||imageFiles.length||attachmentFile||message.trim()){
+        setQueueNote('Envía o limpia el borrador y termina los adjuntos antes de finalizar.');return;
+      }
+      disposition=await requestClosure();
+      if(!disposition||activeSessionIdRef.current!==sessionId)return;
+    }
+
     const cleanMessage = message.trim();
 
     if (action === "message" && !cleanMessage) return;
@@ -2675,6 +2720,7 @@ export default function Home() {
           sessionId,
           action,
           message: action === "message" ? cleanMessage : undefined,
+          ...(disposition?{closeResult:disposition.result,closeTag:disposition.tag,closeLastMessageAt:disposition.lastMessageAt}:{}),
         }),
       });
 
@@ -2683,6 +2729,8 @@ export default function Home() {
         error?: string;
         message?: string;
         session?: ConversationSession;
+        nextSessionId?:string|null;
+        disposition?:string;
       };
 
       if (!response.ok || !data.ok) {
@@ -2699,12 +2747,18 @@ export default function Home() {
          * el estado confirmado del servidor.
          */
       } else if (action === "close") {
-        removeClosedConversation(sessionId);
-        // The backend excludes closed sessions from the active inbox.
-        // Refresh only the list; GET of a closed conversation returns 400.
-        if(presence?.status==='available'){
-          void fetch('/api/advisor-presence',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({status:'available'})}).then(()=>loadList(false)).catch(()=>loadList(false));
-        }else void loadList(false);
+        const next=data.nextSessionId;
+        removeClosedConversation(sessionId,Boolean(next));
+        workloadRef.current=workloadRef.current.filter(r=>r.session_id!==sessionId);
+        setWorkload(current=>current.filter(r=>r.session_id!==sessionId));
+        if(next){
+          takingNextRef.current=true;setTakingNext(true);setAdvancingAfterClose(true);
+          try{
+            const opened=await openConversation(next,false,'',true);
+            if(!opened)removeClosedConversation(sessionId);
+          }finally{takingNextRef.current=false;setTakingNext(false);setAdvancingAfterClose(false);}
+        }else setWaitingForNext(true);
+        void loadList(false);
       } else if (action === "take" && data.session) {
         // The backend already returned the real updated assignment. Show it
         // immediately instead of waiting for a full list AND chat reload.
@@ -2736,7 +2790,7 @@ export default function Home() {
         take: "Conversación tomada. La IA queda pausada mientras respondes.",
         message: "Mensaje enviado por WhatsApp.",
         resume_ai: "Conversación devuelta a la IA.",
-        close: "Conversación finalizada.",
+        close: data.disposition==='not_resolved'?"Caso guardado y devuelto a pendientes.":"Conversación finalizada.",
       };
 
       setActionMessage(actionLabels[action]);
@@ -4715,6 +4769,22 @@ export default function Home() {
       .chatpro-shell .filter-chip{padding:6px 10px!important;min-height:32px!important}
       .chatpro-shell .conversation-search{margin:5px 10px!important;min-height:36px!important}
       }`}</style>
+      {waitingForNext?<div className="mw-tag-overlay"><section className="mw-tag-dialog" role="dialog" aria-modal="true" aria-label="Esperando siguiente conversación">
+        <strong>Esperando la siguiente conversación</strong>
+        <span>No hay otro chat activo compatible en este momento. Cuando te asignen uno, se abrirá automáticamente.</span>
+        <button type="button" className="mw-next" onClick={()=>setWaitingForNext(false)}>Volver a bandeja</button>
+      </section></div>:null}
+      {closeDialog?<div className="mw-tag-overlay"><section className="mw-tag-dialog" role="dialog" aria-modal="true" aria-label="Resultado de la conversación">
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong>Finalizar conversación</strong><button type="button" onClick={()=>finishClosureDialog(false)} aria-label="Cancelar">×</button></div>
+        <span>{closeDialog.name}</span>
+        <strong>Resultado de atención</strong>
+        {([{value:'resolved',label:'Solucionado'},{value:'not_resolved',label:'No solucionado · devolver a pendientes'},{value:'no_response',label:'Cliente no respondió'},{value:'not_interested',label:'No interesado'}]).map(o=><button key={o.value} type="button" className="mw-tag-option" aria-pressed={closeOutcome===o.value} onClick={()=>setCloseOutcome(o.value)}>{o.label}</button>)}
+        {closeCatalog===null&&!closeCatalogError?<span role="status">Cargando etiquetas de tu empresa…</span>:null}
+        {closeCatalogError?<button type="button" onClick={()=>void refreshClosureCatalog()}>No se pudieron cargar las etiquetas. Reintentar</button>:null}
+        {closeCatalog&&closeCatalog.length>0?<label>Etiqueta de cierre<select aria-label="Etiqueta de cierre" value={closeTag} onChange={e=>setCloseTag(e.target.value)} style={{width:'100%',minHeight:42,border:'1px solid #dfe5e8',borderRadius:8,padding:6,fontSize:16}}><option value="">Selecciona una etiqueta</option>{closeCatalog.map(t=><option key={t.id} value={t.name}>{t.name}</option>)}</select></label>:null}
+        {closeCatalog&&closeCatalog.length===0?<small>Se guardará el resultado como etiqueta de cierre hasta que la empresa cree sus propias etiquetas.</small>:null}
+        <button type="button" className="mw-next" disabled={!closeOutcome||!closeCatalog||Boolean(closeCatalog.length&&!closeTag)} onClick={()=>finishClosureDialog(true)}>{closeOutcome==='not_resolved'?'Guardar pendiente y siguiente':'Finalizar y siguiente →'}</button>
+      </section></div>:null}
       {tagDialog?<div className="mw-tag-overlay"><section className="mw-tag-dialog" role="dialog" aria-modal="true" aria-label="Etiqueta de atención">
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong>Etiqueta de atención</strong><button type="button" disabled={tagBusy} onClick={()=>dismissTag(false)} aria-label="Cancelar">×</button></div>
         <span>{tagDialog.name}</span>
