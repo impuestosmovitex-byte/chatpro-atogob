@@ -1,3 +1,4 @@
+import { ASK_BEFORE_HANDOFF, humanRequestKind, simpleTrackingQuestion } from './resolve-before-handoff';
 import { getTenantPolicySections, shouldReviewTenantPolicy, validateTenantPolicyDecision } from './tenant-policy-preflight';
 import { CartService, type CartLine } from './cart.service';
 import { CustomerOrderService } from './customer-order.service';
@@ -653,7 +654,7 @@ export class ChatAgentService {
       );
     }
 
-    const clarificationReply = await this.applyMessageUnderstanding(
+    const clarificationReply = humanRequestKind(customerMessage) !== 'none' ? null : await this.applyMessageUnderstanding(
       activeSession,
       routing.understanding,
     );
@@ -668,6 +669,9 @@ export class ChatAgentService {
     if (clarificationReply) {
       return clarificationReply;
     }
+
+    const humanRequest = await this.offerAiBeforeHuman(profile, activeSession, customerMessage);
+    if (humanRequest !== null) return humanRequest;
 
     const currentIntent = routing.intent;
 
@@ -777,6 +781,8 @@ export class ChatAgentService {
       );
 
       let reviewedPolicyHandoff = false;
+      let orderLookupAttempted = false;
+      let orderHandoffRedirected = false;
       for (let turn = 0; turn < 10; turn += 1) {
       const toolOutputs: Array<{
         type: 'function_call_output';
@@ -791,6 +797,18 @@ export class ChatAgentService {
 
         const toolStartedAt = Date.now();
 
+        // A routine tracking inquiry must not go to the queue merely
+        // because no live order lookup was attempted. Keep the existing
+        // provider's two-identifier verification and tenant policy.
+        if (item.name === 'request_human_attention' && simpleTrackingQuestion(customerMessage) &&
+            !orderLookupAttempted && !orderHandoffRedirected) {
+          orderHandoffRedirected = true;
+          toolOutputs.push({type:'function_call_output',call_id:item.call_id,
+            output:JSON.stringify({ok:false,blocked:true,next_action:'lookup_order_or_ask_identifier',
+              message:'Antes de transferir, consulta lookup_order con identificadores disponibles de esta compra, o solicita solo el dato de validación faltante. Si la política exige transferir, explica el motivo concreto en la herramienta.'})});
+          continue;
+        }
+        if (item.name === 'lookup_order') orderLookupAttempted = true;
         if (item.name === 'request_human_attention' && !reviewedPolicyHandoff) {
           reviewedPolicyHandoff = true;
           const policyReply = await this.reviewTenantPolicyBeforeHandoff(
@@ -3392,7 +3410,7 @@ export class ChatAgentService {
       '- ORDEN DE RESOLUCIÓN OBLIGATORIO: primero usa la configuración vigente y la base de conocimiento de la empresa; después usa las herramientas reales disponibles; si falta un único dato, pide solamente ese dato; transfiere a una persona únicamente cuando después de esos pasos el caso realmente no pueda resolverse o una instrucción específica exija intervención humana.',
       '- RESOLVER ANTES DE TRANSFERIR: nunca uses request_human_attention como sustituto de consultar una configuración, una política, el carrito, el contexto comercial, un pedido o una herramienta disponible.',
       '- RESPUESTA A PLANTILLA AUTOMÁTICA: si session.context.last_template_interaction indica que el cliente respondió a una confirmación de pedido, seguimiento, pago pendiente o carrito abandonado, interpreta su mensaje según el evento original. No abras el menú inicial ni preguntes nuevamente si quiere Ventas o Servicio cuando ya se conoce su intención.',
-      '- ASISTENCIA POR CARRITO ABANDONADO: si session.context.cart_recovery_assistance.status es waiting_for_issue, el cliente aceptó recibir ayuda por un carrito que no finalizó. Resuelve la dificultad que ahora explique usando carrito, catálogo, medios de pago, checkout y políticas configuradas. No transfieras simplemente porque presionó “Hablar con un asesor”: transfiere solo si el cliente lo pide expresamente o el problema real exige intervención humana.',
+      '- ASISTENCIA POR CARRITO ABANDONADO: si session.context.cart_recovery_assistance.status es waiting_for_issue, el cliente aceptó recibir ayuda por un carrito que no finalizó. Resuelve la dificultad que ahora explique usando carrito, catálogo, medios de pago, checkout y políticas configuradas. No transfieras simplemente porque presionó “Hablar con un asesor”: transfiere solo si el cliente insiste en atención humana después de ofrecer ayuda o el problema real exige intervención humana.',
       '- INFORMACIÓN DE PEDIDOS: confirmar que recibirá futuras novedades por WhatsApp no equivale a un pedido nuevo, ni autoriza venta o transferencia. Responde únicamente a esa aceptación y deja al cliente continuar cuando lo necesite.',
       '- Una ciudad, un medio de pago, una talla, una referencia, una sede, una dirección, un horario o una respuesta corta del cliente no son por sí mismos motivos para transferir. Interpreta el dato dentro del contexto y continúa la atención.',
       '- Las preguntas generales sobre sedes, dirección, horarios, medios de pago, envíos, transportadoras, productos o políticas deben responderse directamente cuando la información exista en la configuración, base de conocimiento o herramientas, aunque la conversación esté actualmente clasificada como Ventas o Servicio.',
@@ -3581,7 +3599,9 @@ export class ChatAgentService {
       '- NO REPITAS CONFIRMACIONES: si tu mensaje anterior planteó una única confirmación y el cliente responde “sí”, “exacto”, “por favor”, “confírmame” o equivalente, no vuelvas a formular la misma pregunta. Ejecuta inmediatamente la acción real disponible; si no existe herramienta/configuración para resolverla y corresponde intervención humana, realiza el handoff real. Nunca encadenes varias preguntas de “¿quieres que confirme?” sobre el mismo dato.',
       '- Al usar request_human_attention, customer_message debe ser el mensaje exacto que verá la persona: natural, breve, útil y alineado al tono/configuración de la empresa. No uses una frase fija si la empresa configuró otra forma de atención.',
       '- La conversación puede tener session.context.service_area con el área elegida por la persona. Respeta esa área al atender y no la cambies por tu cuenta.',
-      '- Atiende primero el caso con la información disponible. Usa request_human_attention solo cuando la persona pida un asesor, no puedas entender o resolver, falte información operativa, o las instrucciones específicas indiquen escalar.',
+      '- Atiende primero el caso con la información disponible. Si solicita hablar con un asesor sin explicar el problema, pregunta una sola vez qué necesita para intentar resolverlo. Si insiste o rechaza la atención automática, transfiere sin más preguntas. Si explica una necesidad, busca la respuesta en las herramientas reales, políticas y contexto de ESTA empresa antes de transferir. Si no hay solución verificable, la herramienta falla, la persona insiste o la política exige intervención humana, transfiere.',
+      '- Para una compra existente, analiza toda la ficha real obtenida de lookup_order (productos, variantes, cantidades, pago, despacho, guías, transportadoras, fechas y enlaces disponibles). Responde la pregunta completa con evidencia actual; una guía registrada no demuestra entrega ni rastreo en tiempo real. Si acaba de recibir una notificación de envío, usa su contexto como pista, verifica la compra y consulta el estado actual. No inventes enlaces, estados ni información de otras personas.',
+      '- Si una solicitud incluye varios temas, resuelve los que tengan datos confirmados y escala únicamente la parte no resoluble. No pidas al cliente datos que ya están verificados en la consulta activa. Nunca uses un identificador social como teléfono ni omitas la barrera de dos identificadores.' ,
       '- REGLA DE COMPRENSIÓN: no transfieras por un solo mensaje ambiguo. Pide una aclaración breve y concreta. Si después de esa aclaración la persona sigue sin permitir entender o resolver el caso, usa request_human_attention. No supongas que un número, documento, teléfono, talla, referencia, enlace o dato corto es incorrecto: interprétalo usando el contexto o pide aclaración.',
       '- Al transferir usa request_human_attention con un resumen interno MUY CORTO: máximo 2 líneas y 280 caracteres. Escribe únicamente qué necesita el cliente y cuál es el dato o acción pendiente. No copies historial, productos, precios, carrito ni pedidos completos.',
       '- El resumen para el asesor debe contener únicamente hechos confirmados por el cliente, resultados reales de herramientas o datos presentes en el contexto vigente. No agregues suposiciones, interpretaciones, causas posibles, intenciones no expresadas ni conclusiones no verificadas.',
@@ -5086,7 +5106,7 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
   type: 'function',
   name: 'request_human_attention',
   description:
-    'Transfiere realmente la conversación a la cola de un asesor humano conservando el área que eligió el cliente. Úsala solamente cuando la persona pida explícitamente un asesor, una herramienta real indique que requiere intervención humana, una instrucción específica de la empresa obligue a escalar, o el caso siga sin poder resolverse después de consultar configuración, base de conocimiento, contexto y herramientas disponibles. PROHIBIDO usarla como atajo para preguntas generales de sedes, dirección, horarios, pagos, envíos, transportadoras, productos o políticas cuando la información esté disponible. Si el cliente acaba de responder una ciudad, método de entrega o medio de pago durante una compra, primero usa remember_sale_context y procesa el resultado real antes de considerar transferencia. Si acaba de responder número de pedido, correo o celular solicitado para consultar una compra, primero usa lookup_order. Si las herramientas pueden responder o solicitan otro dato, continúa con la IA y no transfieras. Incluye motivo, resumen interno y el customer_message que verá la persona. Ejecuta la transferencia antes de comunicarla; no envíes un mensaje previo anunciándola.',
+    'Transfiere realmente la conversación a la cola de un asesor humano conservando el área que eligió el cliente. Úsala solamente cuando la persona insista en atención humana después de ofrecer ayuda o rechace la atención automática, una herramienta real indique que requiere intervención humana, una instrucción específica de la empresa obligue a escalar, o el caso siga sin poder resolverse después de consultar configuración, base de conocimiento, contexto y herramientas disponibles. PROHIBIDO usarla como atajo para preguntas generales de sedes, dirección, horarios, pagos, envíos, transportadoras, productos o políticas cuando la información esté disponible. Si el cliente acaba de responder una ciudad, método de entrega o medio de pago durante una compra, primero usa remember_sale_context y procesa el resultado real antes de considerar transferencia. Si acaba de responder número de pedido, correo o celular solicitado para consultar una compra, primero usa lookup_order. Si las herramientas pueden responder o solicitan otro dato, continúa con la IA y no transfieras. Incluye motivo, resumen interno y el customer_message que verá la persona. Ejecuta la transferencia antes de comunicarla; no envíes un mensaje previo anunciándola.',
   strict: true,
   parameters: {
     type: 'object',
@@ -5122,6 +5142,25 @@ ${profile.aiInstructions || 'No hay instrucciones adicionales.'}
   },
 },
     ];
+  }
+
+  async offerAiBeforeHuman(profile: CompanyProfile, session: ConversationSession, message: string): Promise<string | null> {
+    const kind = humanRequestKind(message);
+    if (kind === 'none' || profile.id !== session.companyId || session.attentionStatus !== 'ai') return null;
+    const current = await this.agentSessionRuntimeService.getSessionById(session.id);
+    if (current.companyId !== profile.id || current.attentionStatus !== 'ai') return null;
+    const offeredAt = Date.parse(String(current.context.ai_before_handoff_at || ''));
+    if (kind === 'insist' || (Number.isFinite(offeredAt) && Date.now() - offeredAt >= 0 && Date.now() - offeredAt < 24 * 3600_000)) {
+      const updated = await this.agentSessionRuntimeService.requestHumanAttention(current.id, {
+        reason: 'El cliente confirmó que desea atención humana.',
+        summary: 'El cliente solicita continuar con un asesor.',
+      });
+      return this.humanAttentionMessage(updated);
+    }
+    await this.agentSessionRuntimeService.updateSession(current.id, {
+      stage: 'active', context: {...current.context, ai_before_handoff_at: new Date().toISOString()},
+    });
+    return ASK_BEFORE_HANDOFF;
   }
 
   private async reviewTenantPolicyBeforeHandoff(
