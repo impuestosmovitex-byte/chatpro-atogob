@@ -34,6 +34,16 @@ begin
  if mw1_claim_manual(c,gen_random_uuid(),'Test',ids[10],'whatsapp','waiting',null)<>'forbidden' then raise exception 'membership failed'; end if;
  select count(*) into n from mw1_workload(c,u,5,5) where work_state='active';
  if n<>7 then raise exception 'close release expected 7 got %',n; end if;
+ -- An inactive manual slot frees capacity, including across channels.
+ update conversation_sessions set taken_at=now()-interval '10 minutes',context=context||jsonb_build_object('mw1_manual_claim',jsonb_build_object('user',u,'at',extract(epoch from now()-interval '10 minutes'))) where id=ids[8];
+ insert into conversations(company_id,session_id,customer_phone,sender,author_type,message,status,created_at) values(c,ids[8],'90000000008','assistant','advisor','¿Deseas continuar?','read',now()-interval '6 minutes');
+ if not exists(select 1 from mw1_workload(c,u,5,5) where session_id=ids[8] and work_state='waiting_customer') then raise exception 'manual did not pause'; end if;
+ insert into social_conversation_sessions(id,company_id,channel,external_customer_id,attention_status) values(ids[11],c,'instagram','fake-mw1-reserve','waiting');
+ if mw1_claim_manual(c,u,'Test',ids[11],'instagram','waiting',null)<>'reserve' then raise exception 'social reserve failed'; end if;
+ insert into conversations(company_id,session_id,customer_phone,sender,author_type,message,created_at) values(c,ids[8],'90000000008','customer','customer','Sí',now());
+ if not exists(select 1 from conversation_sessions where id=ids[8] and assigned_to_user_id=u) then raise exception 'returning customer lost owner'; end if;
+ select count(*) into n from mw1_workload(c,u,5,5) where work_state='active';
+ if n<>8 then raise exception 'expected 8 active after return, got %',n; end if;
  if has_function_privilege('authenticated','public.mw1_claim_manual(uuid,uuid,text,uuid,text,text,uuid)','EXECUTE') then raise exception 'unexpected execute grant'; end if;
 end $test$;
 
