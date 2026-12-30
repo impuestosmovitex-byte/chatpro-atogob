@@ -2084,7 +2084,7 @@ export default function Home() {
      * el clic del usuario.
      */
     if(!silent&&selected&&selected.session.id!==sessionId){
-      if(!canNavigate(true)||!await ensureAttentionTag())return;
+      if(!canNavigate(takingNextRef.current)||!await ensureAttentionTag())return;
     }
     if (silent) {
       if (activeSessionIdRef.current !== sessionId) return;
@@ -2565,7 +2565,7 @@ export default function Home() {
       if(!response.ok||!data.ok) throw new Error(data.error||'No se pudo tomar la siguiente conversación.');
       if(!data.sessionId){setQueueNote('No hay cupos o conversaciones disponibles. Revisa tus chats activos.');return;}
       if(data.channel==='whatsapp'||data.channel==='instagram'||data.channel==='messenger') setChannelFilter(data.channel);
-      setMobileSearch('');setUnreadOnly(false);setAdvisorFilter('');setFilter('all');setCategoryFilter('all');
+      setWorkTab('all');setAttentionFilter('');setMobileSearch('');setUnreadOnly(false);setAdvisorFilter('');setFilter('all');setCategoryFilter('all');
       await openConversation(data.sessionId);
       await loadList(false,{reset:true});
     }catch(caught){setQueueNote(caught instanceof Error?caught.message:'No se pudo tomar la conversación.');}
@@ -2681,7 +2681,9 @@ export default function Home() {
         removeClosedConversation(sessionId);
         // The backend excludes closed sessions from the active inbox.
         // Refresh only the list; GET of a closed conversation returns 400.
-        void loadList(false);
+        if(presence?.status==='available'){
+          void fetch('/api/advisor-presence',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({status:'available'})}).then(()=>loadList(false)).catch(()=>loadList(false));
+        }else void loadList(false);
       } else if (action === "take" && data.session) {
         // The backend already returned the real updated assignment. Show it
         // immediately instead of waiting for a full list AND chat reload.
@@ -4712,7 +4714,6 @@ export default function Home() {
                 }`}
                 type="button"
                 onClick={() => {
-                  setChannelFilter(item.channel);
                   setActionMessage("");
                   setError("");
 
@@ -4723,8 +4724,8 @@ export default function Home() {
                       selected.contact,
                     ) !== item.channel
                   ) {
-                    void leaveChat();
-                  }
+                    void (async()=>{if(canNavigate()&&await ensureAttentionTag()){setSelected(null);setChannelFilter(item.channel);}})();
+                  }else setChannelFilter(item.channel);
                 }}
               >
                 <span aria-hidden="true">
@@ -5053,7 +5054,7 @@ export default function Home() {
             </div>
 
             <div className="mw-workload">
-              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong>{activeCount}/{queueSettings.activeLimit} activos</strong><select aria-label="Filtrar por etiqueta" value={attentionFilter} onChange={e=>setAttentionFilter(e.target.value)} style={{maxWidth:'60%',fontSize:12}}><option value="">Etiquetas</option>{[...new Set([...queueSettings.attentionTags,...tagDefinitions.map(t=>t.name)])].map(t=><option key={t} value={t}>{t}</option>)}</select></div>
+              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong>{activeCount}/{queueSettings.activeLimit} activos</strong><select aria-label="Filtrar por etiqueta" value={attentionFilter} onChange={e=>setAttentionFilter(e.target.value)} style={{maxWidth:'60%',fontSize:12}}><option value="">Etiquetas</option>{[...new Set([...queueSettings.attentionTags,...tagDefinitions.map(t=>t.name)])].map(t=><option key={t} value={t}>{t}{workload.some(r=>r.attention_tag===t)?' ('+workload.filter(r=>r.attention_tag===t).length+')':''}</option>)}</select></div>
               <div className="mw-worktabs">{([{key:'active',name:'Activos '+activeCount},{key:'waiting_customer',name:'Espera '+waitingCount},{key:'pending',name:'Pend. '+ownPendingCount},{key:'mine',name:'Mis chats'},{key:'all',name:'Todos'}] as const).map(t=><button key={t.key} type="button" aria-pressed={workTab===t.key} onClick={()=>{setWorkTab(t.key);setFilter('all');setAdvisorFilter('');setUnreadOnly(false);setCategoryFilter('all')}}>{t.name}</button>)}</div>
             </div>
             {showOrder&&filter==='all'&&!unreadOnly ? <label style={{display:'flex',alignItems:'center',gap:8,margin:'0 12px 8px',fontSize:12}}>Orden <select value={allOrder} onChange={e=>setAllOrder(e.target.value==='recent'?'recent':'company')} aria-label="Orden de la bandeja"><option value="company">Cola de la empresa</option><option value="recent">Más recientes</option></select></label>:null}
