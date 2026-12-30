@@ -15,6 +15,9 @@ type InboxRequestBody = {
   targetUserId?: unknown;
   templateId?: unknown;
   variables?: unknown;
+  closeResult?:unknown;
+  closeTag?:unknown;
+  closeLastMessageAt?:unknown;
 };
 
 function text(value: unknown): string {
@@ -270,6 +273,9 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify({
         message: text(body.message),
         targetUserId: text(body.targetUserId),
+        closeResult:text(body.closeResult),
+        closeTag:text(body.closeTag),
+        closeLastMessageAt:text(body.closeLastMessageAt),
       }),
       cache: 'no-store',
     });
