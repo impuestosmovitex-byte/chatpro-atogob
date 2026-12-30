@@ -3,7 +3,7 @@ import {useEffect,useState} from 'react';
 import {AppSidebar} from '../../components/AppSidebar';
 import styles from '../page.module.css';
 
-type Settings={mode:'fifo'|'recent'|'mixed';prioritizeExpiry:boolean;takeNextEnabled:boolean};
+type Settings={areaButtons?:boolean;mode:'fifo'|'recent'|'mixed';prioritizeExpiry:boolean;takeNextEnabled:boolean};
 const defaults:Settings={mode:'mixed',prioritizeExpiry:true,takeNextEnabled:true};
 export default function QueueSettingsPage(){
  const [settings,setSettings]=useState<Settings>(defaults);
@@ -36,6 +36,8 @@ export default function QueueSettingsPage(){
  </fieldset>
  <label style={{display:'flex',gap:10,alignItems:'flex-start'}}><input type="checkbox" checked={settings.prioritizeExpiry} onChange={e=>setSettings(s=>({...s,prioritizeExpiry:e.target.checked}))}/>Priorizar chats de WhatsApp con menos de 3 horas antes del vencimiento.</label>
  <label style={{display:'flex',gap:10,alignItems:'flex-start'}}><input type="checkbox" checked={settings.takeNextEnabled} onChange={e=>setSettings(s=>({...s,takeNextEnabled:e.target.checked}))}/>Habilitar «Tomar siguiente conversación» para asesores autorizados.</label>
+ <label><input type="checkbox" checked={settings.areaButtons!==false} onChange={e=>setSettings(s=>({...s,areaButtons:e.target.checked}))}/> Mostrar las áreas de atención como botones en WhatsApp cuando el menú sea compatible.</label>
+ <p>En prioridad y antigüedad, primero se atienden las ventanas urgentes, luego las esperas de 3 horas o más y después las ventas. Las respuestas de tus propios clientes se abren desde el chat.</p>
  <button type="button" className={styles.openButton} disabled={saving} onClick={()=>void save()}>{saving?'Guardando…':'Guardar configuración'}</button>
  </section>:null}</section></main>;
 }

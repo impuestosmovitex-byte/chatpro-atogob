@@ -182,7 +182,7 @@ const advisorStatusLabel: Record<AdvisorStatus, string> = {
 };
 
 
-type ConversationCategory = 'all' | 'sales' | 'service' | 'unclassified';
+type ConversationCategory = 'all' | 'sales' | 'service' | 'other' | 'unclassified';
 
 type ConversationChannel =
   | "whatsapp"
@@ -227,6 +227,7 @@ function conversationCategory(
   const storedCategory =
     session.context?.conversation_category;
 
+  if (storedCategory === 'other') return 'other';
   if (storedCategory === 'sales') {
     return 'sales';
   }
@@ -241,7 +242,7 @@ function conversationCategory(
     .replace(/[\u0300-\u036f]/g, '');
 
   if (
-    areaName.includes('venta') ||
+    (areaName.includes('venta') && !areaName.includes('postventa')) ||
     areaName.includes('comercial')
   ) {
     return 'sales';
@@ -264,6 +265,7 @@ function conversationCategoryLabel(
 ): string {
   const category = conversationCategory(session);
 
+  if (category === 'other') return 'Otros';
   if (category === 'sales') return 'Ventas';
   if (category === 'service') return 'Servicio';
 
@@ -290,9 +292,12 @@ function queueWaitingSince(session:ConversationSession):string|null{
 function waitLabel(value:string){
   const elapsed=Math.max(0,Math.floor((Date.now()-Date.parse(value))/60000));
   if(!Number.isFinite(elapsed)) return '';
+  if(elapsed>=1440)return Math.floor(elapsed/1440)+' d '+Math.floor(elapsed%1440/60)+' h';
   return elapsed>=60?`${Math.floor(elapsed/60)} h ${elapsed%60} min`:`${elapsed} min`;
 }
+type ReplyAlert={id:string;at:string};
 type ApiList = {
+  personalReplies?:ReplyAlert[];
   queueSettings?: QueueSettings;
   canTakeNext?: boolean;
 
@@ -1308,6 +1313,12 @@ export default function Home() {
   const [queueSettings,setQueueSettings]=useState<QueueSettings>(defaultQueueSettings);
   const [canTakeNext,setCanTakeNext]=useState(false);
   const [takingNext,setTakingNext]=useState(false);
+  const [replies,setReplies]=useState<ReplyAlert[]>([]);
+  const replyFloor=useRef(Date.now()-15*60_000);
+  const openedReplies=useRef(new Map<string,number>());
+  const [queueNote,setQueueNote]=useState('');
+  const [showOrder,setShowOrder]=useState(false);
+  useEffect(()=>{if(!queueNote)return;const timer=setTimeout(()=>setQueueNote(''),4200);return()=>clearTimeout(timer)},[queueNote]);
   const takingNextRef=useRef(false);
   const [allOrder,setAllOrder]=useState<'company'|'recent'>('company');
 
@@ -1715,6 +1726,12 @@ export default function Home() {
         throw new Error(data.error || "No se pudo cargar la bandeja.");
       }
 
+      if(data.personalReplies){
+        const own=data.personalReplies;
+        const active=activeSessionIdRef.current;
+        for(const r of own) if(r.id===active) openedReplies.current.set(r.id,Date.parse(r.at));
+        setReplies(own.filter(r=>r.id!==active&&Date.parse(r.at)>(openedReplies.current.get(r.id)??replyFloor.current)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)));
+      }
       if(data.queueSettings) setQueueSettings(data.queueSettings);
       setCanTakeNext(data.canTakeNext===true);
       const incoming = (data.sessions ?? []).filter((session) =>
@@ -2241,6 +2258,8 @@ export default function Home() {
         stickToBottomRef.current = true;
         autoScrollSessionRef.current = "";
 
+        setReplies(list=>list.filter(r=>r.id!==sessionId));
+        openedReplies.current.set(sessionId,Date.parse(session.lastCustomerMessageAt||'')||Date.now());
         setMessage(conversationDraftsRef.current[sessionId] ?? "");
         setQuickReplyOpen(false);
         setActionMessage("");
@@ -2448,6 +2467,29 @@ export default function Home() {
     }
   }
 
+  function canNavigate(){
+    if(takingNextRef.current||actionLoading||loadingChat||imageSending||attachmentSending||audioSending||recording||audioBlob||imageFiles.length||attachmentFile){
+      setQueueNote('Termina el envío, la grabación o el adjunto antes de cambiar.');return false;
+    }
+    if(message.trim()&&selected){
+      if(!window.confirm('Tienes un borrador. ¿Guardarlo en este chat y continuar?'))return false;
+      conversationDraftsRef.current[selected.session.id]=message;
+    }
+    return true;
+  }
+  async function goNext(){
+    if(!canNavigate())return;
+    const next=replies.find(r=>r.id!==selected?.session.id);
+    if(!next){if(canTakeNext&&queueSettings.takeNextEnabled)await takeNextConversation();return;}
+    takingNextRef.current=true;setTakingNext(true);
+    try{
+      await openConversation(next.id);
+      if(activeSessionIdRef.current===next.id){
+        openedReplies.current.set(next.id,Date.parse(next.at));
+        setReplies(list=>list.filter(r=>r.id!==next.id||r.at!==next.at));
+      }
+    }finally{takingNextRef.current=false;setTakingNext(false)}
+  }
   async function takeNextConversation(){
     if(takingNextRef.current) return;
     takingNextRef.current=true;setTakingNext(true);setActionMessage('');
@@ -2455,12 +2497,12 @@ export default function Home() {
       const response=await fetch('/api/inbox',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'take_next'})});
       const data=await readJson(response) as {ok?:boolean;error?:string;sessionId?:string|null;channel?:ConversationChannel};
       if(!response.ok||!data.ok) throw new Error(data.error||'No se pudo tomar la siguiente conversación.');
-      if(!data.sessionId){setActionMessage('No hay conversaciones pendientes disponibles.');return;}
+      if(!data.sessionId){setQueueNote('No hay conversaciones pendientes disponibles.');return;}
       if(data.channel==='whatsapp'||data.channel==='instagram'||data.channel==='messenger') setChannelFilter(data.channel);
-      setUnreadOnly(false);setAdvisorFilter('');setFilter('all');setCategoryFilter('all');
+      setMobileSearch('');setUnreadOnly(false);setAdvisorFilter('');setFilter('all');setCategoryFilter('all');
       await openConversation(data.sessionId);
       await loadList(false,{reset:true});
-    }catch(caught){setActionMessage(caught instanceof Error?caught.message:'No se pudo tomar la conversación.');}
+    }catch(caught){setQueueNote(caught instanceof Error?caught.message:'No se pudo tomar la conversación.');}
     finally{takingNextRef.current=false;setTakingNext(false);}
   }
 
@@ -4466,10 +4508,18 @@ export default function Home() {
       if(aa!==bb) return aa?-1:1;
       if(!aa) return recent;
       if(queueSettings.prioritizeExpiry&&Boolean(a.queueUrgent)!==Boolean(b.queueUrgent)) return a.queueUrgent?-1:1;
+      if((a.queueRank!=null)!==(b.queueRank!=null))return a.queueRank!=null?-1:1;
+      if(a.queueRank!=null&&b.queueRank!=null)return a.queueRank-b.queueRank;
       if(queueSettings.mode==='recent') return recent;
       return (Date.parse(queueWaitingSince(a)||a.lastMessageAt)-Date.parse(queueWaitingSince(b)||b.lastMessageAt))||recent;
     });
 
+  const replyTarget=replies.find(r=>r.id!==selected?.session.id);
+  const replySession=replyTarget?sessions.find(s=>s.id===replyTarget.id&&!s.restricted):null;
+  const nextControl=(inside:boolean)=> replyTarget||canTakeNext&&queueSettings.takeNextEnabled ? (
+    <button className="mw-next" type="button" disabled={takingNext||actionLoading||loadingChat} onClick={()=>void goNext()} aria-label={replyTarget?'Abrir respuesta de cliente':'Tomar siguiente conversación'}>
+      {takingNext?'Abriendo…':replyTarget?'Siguiente ('+replies.length+')':inside?'Siguiente →':'Iniciar →'}
+    </button>):null;
   const visibleConversationCount = displayedSessions.length;
 
   const conversationCountLabel = unreadOnly
@@ -4497,6 +4547,35 @@ export default function Home() {
     <main
       className={`chatpro-shell ${selected ? "mobile-conversation-shell" : ""}`}
     >
+      <style>{`
+      .mw-next{flex:none;background:#ffcf32;color:#172033;border:0;border-radius:10px;padding:9px 11px;font:600 13px system-ui;min-height:38px;cursor:pointer}
+      .mw-next:disabled{opacity:.6}
+      .mw-context{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 12px;font-size:12px;background:#fff}
+      .mw-context summary{cursor:pointer;font-weight:600}
+      .mw-context details[open]{flex:1 1 100%;padding:6px;max-height:120px;overflow:auto}
+      .mw-context button{color:#12583f;background:#e2f6eb;font-weight:600;border:0;border-radius:8px;padding:8px;cursor:pointer}
+      .mw-note{position:fixed;z-index:9999;top:calc(72px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);padding:10px 16px;background:#15283c;color:white;border-radius:12px;font-size:14px;width:max-content;max-width:90vw}
+      @media(max-width:850px){
+      html[data-mw1-unified-channels="all"] .chatpro-shell .conversation-row .conversation-summary::after{display:none!important}
+      .chatpro-shell .conversation-row .avatar{overflow:visible!important}
+      .chatpro-shell .conversation-row .avatar img{border-radius:50%}
+      .chatpro-shell .mw1-mobile-channel-control{margin-top:2px}
+      .chatpro-shell .mw1-mobile-channel-control select{height:34px;font-size:13px}
+      .chatpro-shell .list-panel-heading{padding:8px 12px!important;min-height:0!important;gap:6px!important}
+      .chatpro-shell .list-panel-heading h2{font-size:20px!important}
+      .chatpro-shell .list-panel-heading p,.chatpro-shell .mobile-list-eyebrow{display:none!important}
+      .chatpro-shell .conversation-row{padding:9px 10px!important;min-height:0!important}
+      .chatpro-shell .conversation-summary{gap:3px!important}
+      .chatpro-shell .conversation-assignment{max-width:43%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .chatpro-shell .chat-heading-copy{min-width:0;flex:1;overflow:hidden}
+      .chatpro-shell .chat-heading-copy h2,.chatpro-shell .chat-subtitle{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .chatpro-shell .chat-identity{min-width:0;gap:4px!important}
+      .chatpro-shell .mobile-chat-avatar{display:none!important}
+      .chatpro-shell .filter-row{padding:5px 10px!important;gap:6px!important}
+      .chatpro-shell .filter-chip{padding:6px 10px!important;min-height:32px!important}
+      .chatpro-shell .conversation-search{margin:5px 10px!important;min-height:36px!important}
+      }`}</style>
+      {queueNote?<div className="mw-note" role="status">{queueNote}</div>:null}
       <AppSidebar
         companyName={currentUser?.companyName ?? "Empresa"}
         hideMobileNavigation={Boolean(selected)}
@@ -4872,6 +4951,8 @@ export default function Home() {
                     : `${visibleSessions.length} conversaciones`}
                 </p>
               </div>
+              {!selected?nextControl(false):null}
+              {filter==='all'&&!unreadOnly?<button type="button" aria-label="Orden de atención" title="Orden de atención" onClick={()=>setShowOrder(v=>!v)} style={{border:0,background:'transparent',fontSize:20,cursor:'pointer'}}>⇅</button>:null}
               <button
                 className="refresh-button"
                 type="button"
@@ -4883,12 +4964,7 @@ export default function Home() {
               </button>
             </div>
 
-            {canTakeNext&&queueSettings.takeNextEnabled ? (
-              <button type="button" className="conversation-load-more" style={{margin:'8px 12px',width:'calc(100% - 24px)'}} disabled={takingNext||actionLoading} onClick={()=>void takeNextConversation()}>
-                {takingNext?'Asignando…':'Tomar siguiente conversación'}
-              </button>
-            ):null}
-            {filter==='all'&&!unreadOnly ? <label style={{display:'flex',alignItems:'center',gap:8,margin:'0 12px 8px',fontSize:12}}>Orden <select value={allOrder} onChange={e=>setAllOrder(e.target.value==='recent'?'recent':'company')} aria-label="Orden de la bandeja"><option value="company">Cola de la empresa</option><option value="recent">Más recientes</option></select></label>:null}
+            {showOrder&&filter==='all'&&!unreadOnly ? <label style={{display:'flex',alignItems:'center',gap:8,margin:'0 12px 8px',fontSize:12}}>Orden <select value={allOrder} onChange={e=>setAllOrder(e.target.value==='recent'?'recent':'company')} aria-label="Orden de la bandeja"><option value="company">Cola de la empresa</option><option value="recent">Más recientes</option></select></label>:null}
             <label className="conversation-search">
               <span aria-hidden="true">⌕</span>
               <input
@@ -4971,6 +5047,7 @@ export default function Home() {
                 Servicio
               </button>
 
+              <button type="button" className={'filter-chip '+(categoryFilter==='other'?'selected':'')} onClick={()=>setCategoryFilter(c=>c==='other'?'all':'other')}>Otros</button>
               <button
                 type="button"
                 className={`filter-chip unread-filter ${
@@ -5053,7 +5130,7 @@ export default function Home() {
                       ? "Atendido por IA · disponible"
                       : "Atendido por IA"
                     : session.attentionStatus === "human"
-                      ? `Atendido por ${
+                      ? `${
                           session.assignedToName || "asesor"
                         }`
                       : session.attentionStatus === "waiting"
@@ -5124,11 +5201,11 @@ export default function Home() {
                         {session.restricted
                           ? "Conversación encontrada · historial restringido"
                           : session.lastMessage?.message ||
-                            "Sin mensajes todavía"}
+                            (session.lastCustomerMessageAt?"Ver mensaje en el historial":"Sin vista previa")}
                       </span>
 
-                      {showWait && waitSince ? <span style={{fontSize:11,fontWeight:600,color:waitMinutes>=720?'#b42318':waitMinutes>=180?'#a34b00':waitMinutes>=60?'#855700':'#24734a'}} title={`Primer mensaje pendiente: ${formatDate(waitSince)}`}>
-                        {session.queueUrgent?'Ventana próxima a vencer · ':''}En espera {waitLabel(waitSince)}
+                      {showWait && waitSince && !serviceWindow ? <span style={{fontSize:11,fontWeight:600,color:waitMinutes>=720?'#b42318':waitMinutes>=180?'#a34b00':waitMinutes>=60?'#855700':'#24734a'}} title={`Primer mensaje pendiente: ${formatDate(waitSince)}`}>
+                        Espera {waitLabel(waitSince)}
                       </span>:null}
                       <span className="conversation-bottomline">
                         <span
@@ -5258,6 +5335,7 @@ export default function Home() {
                       </p>
                     </div>
 
+                    {nextControl(true)}
                     <div className="mobile-chat-menu-wrap">
                       <button
                         className="mobile-chat-menu-button"
@@ -5472,13 +5550,9 @@ export default function Home() {
                   </div>
                 </header>
 
-                {selectedWindow ? (
-                  <div className={`service-window-banner ${selectedWindow.tone}`} role="status">
-                    <strong>{selectedWindow.label}</strong>
-                    <span>{selectedWindow.detail}</span>
-                  </div>
-                ) : null}
-
+                <div className="mw-context">
+                  {selectedWindow?<details key={'clock'+selected.session.id} className={'service-window-badge '+selectedWindow.tone}><summary>{selectedWindow.label}</summary>{selectedWindow.detail}</details>:null}
+                  <div role="status" aria-live="polite">{replyTarget?<button type="button" disabled={takingNext||loadingChat} onClick={()=>void goNext()}>{replySession?customerLabel(replySession.customerPhone,replySession.contact):'Un cliente'} respondió · Abrir →</button>:null}</div>
                 {(() => {
                   const handoff = readHandoff(selected.session.context);
 
@@ -5497,14 +5571,11 @@ export default function Home() {
                   ).slice(0, 180);
 
                   return (
-                    <div className="handoff-compact-banner">
-                      <span aria-hidden="true">🤖</span>
-                      <strong>IA transfirió:</strong>
-                      <span>{handoffText}</span>
-                    </div>
+                    <details key={selected.session.id}><summary>Resumen IA</summary><div>{handoffText}</div></details>
                   );
                 })()}
 
+                </div>
                 {draggingFile ? (
                   <div className="wa-file-drop-overlay">
                     <div>
