@@ -297,7 +297,11 @@ function waitLabel(value:string){
 }
 type ReplyAlert={id:string;at:string};
 type WorkRow={session_id:string;channel:string;work_state:'active'|'waiting_customer'|'pending';last_customer_at:string|null;reply_at:string|null;attention_tag:string|null};
+type InboxViewScope = { own: boolean; team: boolean; ai: boolean; waiting: boolean };
+type InboxOrder = 'company' | 'recent' | 'oldest' | 'expiry';
+const inboxOrderLabels: Record<InboxOrder,string> = { company: 'Prioridad de la empresa', recent: 'Más recientes', oldest: 'Más antiguos', expiry: 'Próximos a vencer' };
 type ApiList = {
+  viewScope?: InboxViewScope;
   workload?:WorkRow[]|null;
   personalReplies?:ReplyAlert[];
   queueSettings?: QueueSettings;
@@ -450,7 +454,7 @@ function matchesInboxFilter(
   advisorUserId = "",
 ) {
   if (filter === "waiting") {
-    return needsAdvisorQueue(session);
+    return needsAdvisorQueue(session) || (session.restricted === true && session.takeAvailable === true && session.attentionStatus === 'waiting');
   }
   if (filter === "human") {
     return session.attentionStatus === "human" &&
@@ -1255,12 +1259,13 @@ export default function Home() {
     ConnectedChannel[]
   >([]);
   const [channelFilter, setChannelFilter] =
-    useState<ConversationChannel>("whatsapp");
+    useState<ConversationChannel | "all">("all");
   const [filter, setFilter] = useState<"all" | AttentionStatus>("all");
   const [advisorFilter, setAdvisorFilter] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [categoryFilter, setCategoryFilter] =
     useState<ConversationCategory>('all');
+  const [viewScope,setViewScope]=useState<InboxViewScope>({own:false,team:false,ai:false,waiting:false});
   const [advisorFilters, setAdvisorFilters] = useState<AdvisorFilterOption[]>([]);
   const [mobileSearch, setMobileSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -1334,7 +1339,7 @@ export default function Home() {
   const [showOrder,setShowOrder]=useState(false);
   useEffect(()=>{if(!queueNote)return;const timer=setTimeout(()=>setQueueNote(''),4200);return()=>clearTimeout(timer)},[queueNote]);
   const takingNextRef=useRef(false);
-  const [allOrder,setAllOrder]=useState<'company'|'recent'>('company');
+  const [allOrder,setAllOrder]=useState<InboxOrder>('company');
 
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferLoading, setTransferLoading] = useState(false);
@@ -1445,7 +1450,7 @@ export default function Home() {
 
         if (data.channels.length) {
           setChannelFilter((current) =>
-            data.channels!.some(
+            current === "all" || data.channels!.some(
               (item) => item.channel === current,
             )
               ? current
@@ -1709,6 +1714,7 @@ export default function Home() {
 
       const params = new URLSearchParams({
         status: filter,
+        order: allOrder,
         limit: String(requestedLimit),
         offset: String(requestedOffset),
       });
@@ -1740,6 +1746,7 @@ export default function Home() {
         throw new Error(data.error || "No se pudo cargar la bandeja.");
       }
 
+      if(data.viewScope) setViewScope(data.viewScope);
       if(data.workload){workloadRef.current=data.workload;setWorkload(data.workload);}
       if(data.personalReplies){
         const own=data.personalReplies;
@@ -2578,7 +2585,7 @@ export default function Home() {
       const data=await readJson(response) as {ok?:boolean;error?:string;sessionId?:string|null;channel?:ConversationChannel};
       if(!response.ok||!data.ok) throw new Error(data.error||'No se pudo tomar la siguiente conversación.');
       if(!data.sessionId){setQueueNote('No hay cupos o conversaciones disponibles. Revisa tus chats activos.');return;}
-      if(data.channel==='whatsapp'||data.channel==='instagram'||data.channel==='messenger') setChannelFilter(data.channel);
+      setChannelFilter('all');
       setWorkTab('all');setAttentionFilter('');setMobileSearch('');setUnreadOnly(false);setAdvisorFilter('');setFilter('all');setCategoryFilter('all');
       await openConversation(data.sessionId);
       await loadList(false,{reset:true});
@@ -3806,7 +3813,7 @@ export default function Home() {
         onVisibilityChange,
       );
     };
-  }, [filter, debouncedSearch, advisorFilter]);
+  }, [filter, debouncedSearch, advisorFilter, allOrder]);
 
   useEffect(() => {
     const sessionId = selected?.session.id;
@@ -4553,7 +4560,7 @@ export default function Home() {
     }
 
     setChannelFilter((current) =>
-      availableChannels.some(
+      current === "all" || availableChannels.some(
         (item) => item.channel === current,
       )
         ? current
@@ -4566,7 +4573,7 @@ export default function Home() {
   const waitingCount=workload.filter(r=>r.work_state==='waiting_customer').length;
   const ownPendingCount=workload.filter(r=>r.work_state==='pending').length;
   const visibleSessions = sessions.filter((session) =>
-    (workTab==='all'||workload.some(r=>r.session_id===session.id&&(workTab==='mine'||r.work_state===workTab))||workTab==='pending'&&needsAdvisorQueue(session))&&
+    (workTab==='all'||workload.some(r=>r.session_id===session.id&&(workTab==='mine'||r.work_state===workTab)) )&&
     (!attentionFilter||getAttentionTag(session)===attentionFilter||session.contact?.tags?.includes(attentionFilter))&&
     matchesInboxFilter(session, filter, advisorFilter) &&
     (categoryFilter === "all" || conversationCategory(session) === categoryFilter),
@@ -4574,8 +4581,7 @@ export default function Home() {
 
   const channelSessions = visibleSessions.filter(
     (session) =>
-      customerChannel(session, session.contact) ===
-      channelFilter,
+      channelFilter === "all" || customerChannel(session, session.contact) === channelFilter,
   );
 
   // Use already-loaded history only when it matches the list preview exactly.
@@ -4591,7 +4597,19 @@ export default function Home() {
     ? channelSessions.filter((session)=>effectivePendingCount(session,previousForAttention(session))>0)
     : [...channelSessions]).sort((a,b)=>{
       const recent=Date.parse(b.lastMessageAt)-Date.parse(a.lastMessageAt)||a.id.localeCompare(b.id);
-      if((filter==='ai'&&!unreadOnly)||(filter==='all'&&!unreadOnly&&allOrder==='recent')) return recent;
+      if(allOrder==='recent') return recent;
+      if(allOrder==='oldest') return -recent;
+      if(allOrder==='expiry') {
+        const expiry=(s:InboxSession)=> {
+          if(s.restricted||s.context?.read_only_automation||!s.lastCustomerMessageAt||customerChannel(s,s.contact)==='manual') return Infinity;
+          const deadline=Date.parse(s.lastCustomerMessageAt)+86400000;
+          return Number.isFinite(deadline)&&deadline>windowNow?deadline:Infinity;
+        };
+        const da=expiry(a),db=expiry(b);
+        if(da!==db)return da-db;
+        if(da!==Infinity)return recent;
+      }
+      if(filter==='ai'&&!unreadOnly&&allOrder==='company') return recent;
       const actionable=(session:InboxSession)=> unreadOnly ? effectivePendingCount(session,previousForAttention(session))>0 :
         needsAdvisorQueue(session) || session.attentionStatus==='human'&&effectivePendingCount(session,previousForAttention(session))>0;
       const aa=actionable(a),bb=actionable(b);
@@ -4610,6 +4628,17 @@ export default function Home() {
     <button className="mw-next" type="button" disabled={takingNext||actionLoading||loadingChat} onClick={()=>void goNext()} aria-label={replyTarget?'Abrir respuesta de cliente':'Tomar siguiente conversación'}>
       {takingNext?'Abriendo…':replyTarget?'Siguiente ('+replies.length+')':inside?'Siguiente →':'Iniciar →'}
     </button>):null;
+  const advisorScope = workTab!=='all' ? 'mine' : filter==='ai'?'ai':filter==='waiting'?'waiting':filter==='human'?(advisorFilter===currentUser?.userId?'mine':advisorFilter||'all'):'all';
+  function changeAdvisorScope(value:string) {
+    setWorkTab('all');
+    if(value==='ai'||value==='waiting'){setFilter(value);setAdvisorFilter('');}
+    else if(value==='mine'&&currentUser?.userId){setFilter('human');setAdvisorFilter(currentUser.userId);}
+    else if(value!=='all'&&viewScope.team){setFilter('human');setAdvisorFilter(value);}
+    else {setFilter('all');setAdvisorFilter('');}
+  }
+  function clearInboxFilters(){
+    changeAdvisorScope('all');setChannelFilter('all');setAttentionFilter('');setCategoryFilter('all');setUnreadOnly(false);setAllOrder('company');
+  }
   const visibleConversationCount = displayedSessions.length;
 
   const conversationCountLabel = unreadOnly
@@ -4639,7 +4668,19 @@ export default function Home() {
     >
       <style>{`
       .mw-workload{padding:6px 10px;display:grid;gap:5px;font-size:12px;border-bottom:1px solid #e7edf0}
-      .mw-worktabs{display:flex;gap:4px;overflow-x:auto}
+      .mw-worktabs{display:flex;gap:4px;flex-wrap:wrap}
+      .mw-filter-line{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:end;gap:6px}
+      .mw-filter-line label,.mw-filter-panel label{display:grid;gap:4px;min-width:0;color:#46536a;font-size:12px;font-weight:600}
+      .mw-filter-line select,.mw-filter-panel select,.mw-filter-toggle{width:100%;min-width:0;min-height:36px;border:1px solid #dfe5e8;background:#fff;color:#172033;border-radius:8px;padding:6px;font-size:12px}
+      .mw-filter-toggle{text-align:left;cursor:pointer;font-weight:600}
+      .mw-filter-toggle[aria-expanded=true]{background:#f0f5fa}
+      .mw-filter-panel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px 0;max-height:min(40dvh,300px);overflow:auto}
+      .mw-filter-panel .mw-filter-check{display:flex;align-items:center;gap:6px;min-height:36px}
+      .mw-filter-panel .mw-filter-clear{border:0;background:transparent;color:#1d4f8c;text-align:left;cursor:pointer;font-size:12px}
+      .chatpro-shell .conversation-row .avatar{position:relative;overflow:visible}
+      .mw1-channel-source-badge{position:absolute;right:-3px;bottom:-3px;min-width:19px;height:19px;display:inline-flex;align-items:center;justify-content:center;padding:0 3px;border:2px solid #fff;border-radius:999px;background:#64748b;color:#fff;font-size:8px;font-weight:800;line-height:1;pointer-events:none}
+      .mw1-channel-whatsapp{background:#159b59}.mw1-channel-instagram{background:#a82b86}.mw1-channel-messenger{background:#168aff}
+      
       .mw-worktabs button{flex:1;white-space:nowrap;border:1px solid #dfe5e8;background:#fff;color:#253349;border-radius:9px;padding:7px;font-size:11px;cursor:pointer}
       .mw-worktabs button[aria-pressed=true]{background:#ffcf32;border-color:#ffcf32;font-weight:700}
       .mw-tag-overlay{position:fixed;inset:0;z-index:100000;background:#17203366;display:flex;align-items:center;justify-content:center;padding:12px}
@@ -4659,7 +4700,8 @@ export default function Home() {
       .chatpro-shell .conversation-row .avatar img{border-radius:50%}
       .chatpro-shell .mw1-mobile-channel-control{margin-top:2px}
       .chatpro-shell .mw1-mobile-channel-control select{height:34px;font-size:13px}
-      .chatpro-shell .list-panel-heading{padding:8px 12px!important;min-height:0!important;gap:6px!important}
+      .chatpro-shell .list-panel-heading{padding:calc(8px + env(safe-area-inset-top, 0px)) 12px 8px!important;min-height:0!important;gap:6px!important}
+      .mw-filter-line select,.mw-filter-panel select,.mw-filter-toggle{font-size:16px;min-height:40px}
       .chatpro-shell .list-panel-heading h2{font-size:20px!important}
       .chatpro-shell .list-panel-heading p,.chatpro-shell .mobile-list-eyebrow{display:none!important}
       .chatpro-shell .conversation-row{padding:9px 10px!important;min-height:0!important}
@@ -4715,48 +4757,6 @@ export default function Home() {
             </select>
           </div>
         </header>
-
-        {availableChannels.length ? (
-          <div
-            className="channel-tabs"
-            aria-label="Canales conectados"
-          >
-            {availableChannels.map((item) => (
-              <button
-                key={item.id}
-                className={`channel-tab ${
-                  channelFilter === item.channel
-                    ? "active"
-                    : ""
-                }`}
-                type="button"
-                onClick={() => {
-                  setActionMessage("");
-                  setError("");
-
-                  if (
-                    selected &&
-                    customerChannel(
-                      selected.session,
-                      selected.contact,
-                    ) !== item.channel
-                  ) {
-                    void (async()=>{if(canNavigate()&&await ensureAttentionTag()){setSelected(null);setChannelFilter(item.channel);}})();
-                  }else setChannelFilter(item.channel);
-                }}
-              >
-                <span aria-hidden="true">
-                  {item.channel === "whatsapp"
-                    ? "◉"
-                    : item.channel === "instagram"
-                      ? "◎"
-                      : "◍"}
-                </span>{" "}
-                {item.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
 
         {error ? <div className="error-banner">{error}</div> : null}
         {actionMessage ? (
@@ -5058,7 +5058,6 @@ export default function Home() {
                 </p>
               </div>
               {!selected?nextControl(false):null}
-              {filter==='all'&&!unreadOnly?<button type="button" aria-label="Orden de atención" title="Orden de atención" onClick={()=>setShowOrder(v=>!v)} style={{border:0,background:'transparent',fontSize:20,cursor:'pointer'}}>⇅</button>:null}
               <button
                 className="refresh-button"
                 type="button"
@@ -5071,10 +5070,27 @@ export default function Home() {
             </div>
 
             <div className="mw-workload">
-              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong title={`${queueSettings.activeLimit} cupos automáticos + 3 manuales de excepción`}>{activeCount}/{queueSettings.activeLimit+3} activos</strong><select aria-label="Filtrar por etiqueta" value={attentionFilter} onChange={e=>setAttentionFilter(e.target.value)} style={{maxWidth:'60%',fontSize:12}}><option value="">Etiquetas</option>{[...new Set([...tagDefinitions.filter(t=>t.isActive).map(t=>t.name),...workload.flatMap(r=>r.attention_tag?[r.attention_tag]:[]),...sessions.flatMap(r=>getAttentionTag(r)?[getAttentionTag(r)]:[])])].map(t=><option key={t} value={t}>{t}{tagDefinitions.some(d=>d.isActive&&d.name===t)?'':' (histórica)'}{workload.some(r=>r.attention_tag===t)?' ('+workload.filter(r=>r.attention_tag===t).length+')':''}</option>)}</select></div>
-              <div className="mw-worktabs">{([{key:'active',name:'Activos '+activeCount},{key:'waiting_customer',name:'Espera '+waitingCount},{key:'pending',name:'Pend. '+ownPendingCount},{key:'mine',name:'Mis chats'},{key:'all',name:'Todos'}] as const).map(t=><button key={t.key} type="button" aria-pressed={workTab===t.key} onClick={()=>{setWorkTab(t.key);setFilter('all');setAdvisorFilter('');setUnreadOnly(false);setCategoryFilter('all')}}>{t.name}</button>)}</div>
+              <strong title={`${queueSettings.activeLimit} cupos automáticos + 3 manuales de excepción`}>{activeCount}/{queueSettings.activeLimit+3} activos</strong>
+              <div className="mw-worktabs">{([{key:'active',name:'Activos '+activeCount},{key:'waiting_customer',name:'En espera '+waitingCount},{key:'pending',name:'Pendientes '+ownPendingCount}] as const).map(t=><button key={t.key} type="button" aria-pressed={workTab===t.key} onClick={()=>{if(workTab===t.key){changeAdvisorScope('all');return;}setWorkTab(t.key);setFilter('all');setAdvisorFilter('');}}>{t.name}</button>)}</div>
+              <div className="mw-filter-line">
+                <label>Asesor<select value={advisorScope} onChange={e=>changeAdvisorScope(e.target.value)} aria-label="Filtrar por asesor">
+                  <option value="all">Todos permitidos</option>
+                  {currentUser?.userId&&(viewScope.own||workload.length>0)?<option value="mine">Mis chats</option>:null}
+                  {viewScope.ai?<option value="ai">IA atendiendo</option>:null}
+                  {viewScope.waiting?<option value="waiting">Pendientes sin asignar</option>:null}
+                  {viewScope.team?advisorFilters.filter(a=>a.userId!==currentUser?.userId).map(a=><option key={a.userId} value={a.userId}>{a.fullName}</option>):null}
+                </select></label>
+                <label>Orden y filtros<button type="button" className="mw-filter-toggle" aria-expanded={showOrder} aria-controls="mw-inbox-filters" onClick={()=>setShowOrder(v=>!v)}>{inboxOrderLabels[allOrder]} {showOrder?'▴':'▾'}{(attentionFilter||categoryFilter!=='all'||channelFilter!=='all'||unreadOnly)?' •':''}</button></label>
+              </div>
+              {showOrder?<div className="mw-filter-panel" id="mw-inbox-filters">
+                <label>Orden<select aria-label="Orden de la bandeja" value={allOrder} onChange={e=>setAllOrder(e.target.value as InboxOrder)}>{Object.entries(inboxOrderLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+                <label>Canal<select aria-label="Canal" value={channelFilter} onChange={e=>setChannelFilter(e.target.value as ConversationChannel|'all')}><option value="all">Todos los canales</option>{availableChannels.map(i=><option key={i.channel} value={i.channel}>{i.label}</option>)}</select></label>
+                <label>Etiqueta<select aria-label="Filtrar por etiqueta" value={attentionFilter} onChange={e=>setAttentionFilter(e.target.value)}><option value="">Todas las etiquetas</option>{[...new Set([...tagDefinitions.filter(t=>t.isActive).map(t=>t.name),...workload.flatMap(r=>r.attention_tag?[r.attention_tag]:[]),...sessions.flatMap(r=>getAttentionTag(r)?[getAttentionTag(r)]:[])])].map(t=><option key={t} value={t}>{t}{tagDefinitions.some(d=>d.isActive&&d.name===t)?'':' (histórica)'}</option>)}</select></label>
+                <label>Categoría<select aria-label="Categoría" value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value as ConversationCategory)}><option value="all">Todas</option><option value="sales">Ventas</option><option value="service">Servicio</option><option value="other">Otros</option><option value="unclassified">Sin clasificar</option></select></label>
+                <label className="mw-filter-check"><input type="checkbox" checked={unreadOnly} onChange={e=>setUnreadOnly(e.target.checked)}/> Solo sin leer</label>
+                <button className="mw-filter-clear" type="button" onClick={clearInboxFilters}>Limpiar filtros</button>
+              </div>:null}
             </div>
-            {showOrder&&filter==='all'&&!unreadOnly ? <label style={{display:'flex',alignItems:'center',gap:8,margin:'0 12px 8px',fontSize:12}}>Orden <select value={allOrder} onChange={e=>setAllOrder(e.target.value==='recent'?'recent':'company')} aria-label="Orden de la bandeja"><option value="company">Cola de la empresa</option><option value="recent">Más recientes</option></select></label>:null}
             <label className="conversation-search">
               <span aria-hidden="true">⌕</span>
               <input
@@ -5086,126 +5102,6 @@ export default function Home() {
                 autoComplete="off"
               />
             </label>
-
-            <div
-              className="filter-row"
-              aria-label="Filtros de conversaciones"
-            >
-              <button
-                type="button"
-                className={`filter-chip ${
-                  filter === "ai" && !advisorFilter && !unreadOnly
-                    ? "selected"
-                    : ""
-                }`}
-                onClick={() => {
-                  setUnreadOnly(false);
-                  setAdvisorFilter("");
-                  setFilter("ai");
-                }}
-              >
-                IA atendiendo
-              </button>
-
-              {advisorFilters.map((advisor) => (
-                <button
-                  key={advisor.userId}
-                  type="button"
-                  className={`filter-chip advisor-chip ${
-                    filter === "human" &&
-                    advisorFilter === advisor.userId &&
-                    !unreadOnly
-                      ? "selected"
-                      : ""
-                  }`}
-                  onClick={() => {
-                    setUnreadOnly(false);
-                    setAdvisorFilter(advisor.userId);
-                    setFilter("human");
-                  }}
-                  title={`Conversaciones asignadas a ${advisor.fullName}`}
-                >
-                  {advisor.fullName.split(/\s+/)[0]}
-                </button>
-              ))}
-
-              <button
-                type="button"
-                className={`filter-chip category-sales ${
-                  categoryFilter === 'sales' ? 'selected' : ''
-                }`}
-                onClick={() =>
-                  setCategoryFilter((current) =>
-                    current === 'sales' ? 'all' : 'sales',
-                  )
-                }
-              >
-                Ventas
-              </button>
-
-              <button
-                type="button"
-                className={`filter-chip category-service ${
-                  categoryFilter === 'service' ? 'selected' : ''
-                }`}
-                onClick={() =>
-                  setCategoryFilter((current) =>
-                    current === 'service' ? 'all' : 'service',
-                  )
-                }
-              >
-                Servicio
-              </button>
-
-              <button type="button" className={'filter-chip '+(categoryFilter==='other'?'selected':'')} onClick={()=>setCategoryFilter(c=>c==='other'?'all':'other')}>Otros</button>
-              <button
-                type="button"
-                className={`filter-chip unread-filter ${
-                  unreadOnly ? "selected" : ""
-                }`}
-                onClick={() => {
-                  setUnreadOnly(true);
-                  setAdvisorFilter("");
-                  setFilter("all");
-                }}
-              >
-                Sin leer
-              </button>
-
-              <button
-                type="button"
-                className={`filter-chip ${
-                  filter === "waiting" &&
-                  !advisorFilter &&
-                  !unreadOnly
-                    ? "selected"
-                    : ""
-                }`}
-                onClick={() => {
-                  setUnreadOnly(false);
-                  setAdvisorFilter("");
-                  setFilter("waiting");
-                }}
-              >
-                Pendientes
-              </button>
-
-              <button
-                type="button"
-                className={`filter-chip ${
-                  filter === "all" && !advisorFilter && !unreadOnly
-                    ? "selected"
-                    : ""
-                }`}
-                onClick={() => {
-                  setUnreadOnly(false);
-                  setAdvisorFilter("");
-                  setFilter("all");
-                }}
-              >
-                Todos
-              </button>
-            </div>
 
             <div className="conversation-list">
               {!loadingList && !displayedSessions.length ? (
@@ -5263,7 +5159,7 @@ export default function Home() {
                       session.restricted ? "restricted-search-result" : ""
                     } ${serviceWindow ? `service-window-${serviceWindow.tone}` : ""}`}
                     onClick={() => {
-                      if (session.restricted) {
+                      if (session.restricted && !session.takeAvailable) {
                         setActionMessage(
                           session.assignedToName
                             ? `Este chat está siendo atendido por ${session.assignedToName}. Solicita que te lo transfiera para poder abrirlo.`
@@ -5299,6 +5195,7 @@ export default function Home() {
                           session.contact,
                         )
                       )}
+                      <span className={`mw1-channel-source-badge mw1-channel-${customerChannel(session,session.contact)}`} title={customerChannelLabel(session,session.contact)}>{customerChannel(session,session.contact)==='instagram'?'IG':customerChannel(session,session.contact)==='messenger'?'M':customerChannel(session,session.contact)==='manual'?'C':'WA'}</span>
                     </span>
 
                     <span className="conversation-summary">
