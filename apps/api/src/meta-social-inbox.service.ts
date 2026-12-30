@@ -124,6 +124,9 @@ export class MetaSocialInboxService {
       search?: string;
       advisorUserId?: string;
       queueIds?: string[];
+      order?:string;
+      offset?:number;
+      visibility?: {isFullAccess:boolean;userId:string;canViewOwn:boolean;canViewAi:boolean;canViewWaiting:boolean;canViewTeam:boolean;canTakeAi:boolean;canTakeWaiting:boolean;canTakeAll:boolean;canTakeLegacy:boolean;advisorsCanTakeAi:boolean;aiTakeAfterMinutes:number};
     } = {},
   ): Promise<SocialSessionSummary[]> {
     const client = this.supabaseService.getClient();
@@ -189,6 +192,17 @@ export class MetaSocialInboxService {
       );
     }
 
+    const v=options.visibility;
+    if(v&&!v.isFullAccess){
+      const conditions:string[]=[];
+      if(v.canViewOwn&&v.userId)conditions.push(`assigned_to_user_id.eq.${v.userId}`);
+      if(v.canViewTeam||v.canTakeAll)conditions.push('attention_status.eq.human');
+      if(v.canViewWaiting||v.canTakeWaiting||v.canTakeAll||v.canTakeLegacy)conditions.push('attention_status.eq.waiting');
+      if(v.canViewAi||v.canTakeAi||v.canTakeAll)conditions.push('attention_status.eq.ai');
+      else if(v.canTakeLegacy&&v.advisorsCanTakeAi)conditions.push(`and(attention_status.eq.ai,last_message_at.lte.${new Date(Date.now()-Math.max(0,v.aiTakeAfterMinutes)*60000).toISOString()})`);
+      query=conditions.length?query.or(conditions.join(',')):query.eq('id','00000000-0000-0000-0000-000000000000');
+    }
+
     if (search) {
       const safeSearch = search
         .replace(/[%(),]/g, ' ')
@@ -204,7 +218,7 @@ export class MetaSocialInboxService {
     return query;
     };
     const [recentResult,priorityResult] = await Promise.all([
-      buildQuery().order('last_message_at',{ascending:false}).limit(safeLimit),
+      buildQuery().order('last_message_at',{ascending:options.order==='oldest'}).order('id',{ascending:true}).limit(safeLimit),
       options.queueIds?.length ? buildQuery().in('id',options.queueIds) : Promise.resolve({data:[],error:null}),
     ]);
     const sessionRows=Array.from(new Map([...(recentResult.data??[]),...(priorityResult.data??[])].map((row:any)=>[row.id,row])).values());
