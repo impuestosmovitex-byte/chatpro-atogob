@@ -940,6 +940,21 @@ export class ConversationMemoryService {
 
     await this.saveHandoffStatus(sessionId, nextContext, 'assigned');
 
+    const claimClient=this.supabaseService.getClient();
+    if(typeof claimClient.rpc==='function'){
+      const {data,error}=await claimClient.rpc('mw1_claim_specific',{p_company:session.companyId,p_user:advisor.userId,p_name:advisor.fullName,p_session:session.id,p_channel:'whatsapp',p_expected:session.attentionStatus,p_owner:session.assignedToUserId});
+      if(error||data!==true){
+        const current=await this.getSessionById(session.id);
+        if(current.attentionStatus==='human'||current.attentionStatus==='closed')return current;
+        await this.saveHandoffStatus(sessionId,nextContext,'waiting_no_advisor');
+        return this.updateAttention(sessionId,{attention_status:'waiting',assigned_to_user_id:null,assigned_to_name:null,taken_at:null,closed_at:null},true);
+      }
+      const confirmed=await this.getSessionById(session.id);
+      await this.recordQueueAssignment(session.companyId,session.id,'whatsapp',advisor);
+      // Preserve unresolved handoff and its unread indicator.
+      return this.updateAttention(confirmed.id,{attention_status:'human'},true);
+    }
+
     await this.conversationEventsService.record({
       companyId: session.companyId,
       sessionId: session.id,
@@ -1066,31 +1081,14 @@ export class ConversationMemoryService {
         },
       };
 
-      const { data: updated, error: updateError } = await client
-        .from('conversation_sessions')
-        .update({
-          attention_status: 'human',
-          assigned_to_user_id: selectedAdvisor.userId,
-          assigned_to_name: selectedAdvisor.fullName,
-          taken_at: now,
-          closed_at: null,
-          context: nextContext,
-          updated_at: now,
-        })
-        .eq('id', row.id)
-        .eq('company_id', companyId)
-        .eq('attention_status', 'waiting')
-        .is('assigned_to_user_id',null)
-        .select('id')
-        .maybeSingle();
-
-      if (updateError) {
-        throw new Error(
-          `No se pudo asignar una conversación pendiente: ${updateError.message}`,
-        );
+      const {data:updated,error:updateError}=await client.rpc('mw1_claim_specific',{p_company:companyId,p_user:selectedAdvisor.userId,p_name:selectedAdvisor.fullName,p_session:row.id,p_channel:'whatsapp',p_expected:'waiting',p_owner:null,p_context:nextContext});
+      if(updateError) throw new Error('No se pudo asignar una conversación pendiente: '+updateError.message);
+      if(!updated) {
+        const {data:room,error}=await client.rpc('mw1_capacity',{p_company:companyId,p_user:selectedAdvisor.userId});
+        if(error||room!==true) break;
+        continue;
       }
-
-      if (updated?.id) {
+      if(updated===true) {
         const assignedSession = await this.getSessionById(row.id);
 
         await this.conversationEventsService.record({
@@ -1555,7 +1553,11 @@ export class ConversationMemoryService {
       }
     }
 
-    const chosen = candidates
+    const scopedCandidates=typeof client.rpc==='function'?await Promise.all(candidates.map(async userId=>{
+      const {data,error}=await client.rpc('mw1_capacity',{p_company:companyId,p_user:userId});
+      return !error&&data===true?userId:null;
+    })):candidates;
+    const chosen = scopedCandidates.filter((id):id is string=>Boolean(id))
       .map((userId) => ({
         userId,
         fullName: names.get(userId) as string,
