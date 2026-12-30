@@ -92,7 +92,7 @@ export class InboxController {
     );
 
     const queueSettings = readQueueSettings(profile.settings?.inbox_queue);
-    const queueRows = status === 'ai' ? [] : await this.loadQueueRows(profile.id, queueSettings);
+    const queueRows = await this.loadQueueRows(profile.id, queueSettings);
     const queueById = new Map(queueRows.map((row,index)=>[row.session_id,{row,rank:index}]));
     const waQueueIds = queueIdsFor(queueRows,'whatsapp',status,advisor,Number(offset),Number(limit));
     const socialQueueIds = queueIdsFor(queueRows,'social',status,advisor,Number(offset),Number(limit));
@@ -192,6 +192,7 @@ export class InboxController {
         if(ar!==null||br!==null) return (ar??Number.MAX_SAFE_INTEGER)-(br??Number.MAX_SAFE_INTEGER);
         return Date.parse(b.lastMessageAt)-Date.parse(a.lastMessageAt);
       }),
+      personalReplies: actor.userId ? queueRows.filter(row=>row.attention_status==='human' && row.assigned_user===actor.userId && row.last_customer_at).map(row=>({id:row.session_id,at:row.last_customer_at})) : [],
       queueSettings,
       canTakeNext: canClaimNext(actor,queueSettings),
     };
