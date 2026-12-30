@@ -1,6 +1,7 @@
 "use client";
 
 import { AppSidebar } from "./components/AppSidebar";
+import { requiresAttentionTagOnExit, type AttentionVisit } from "./lib/attention-tag-exit";
 import { classifyAttention, effectivePendingCount, needsAdvisorQueue } from "./lib/inbox-attention";
 import { FormEvent, useEffect, useMemo, useState, useRef } from "react";
 
@@ -1345,6 +1346,7 @@ export default function Home() {
   const [tagCatalogReady,setTagCatalogReady]=useState(false);
   const [tagError,setTagError]=useState('');
   const savedTags=useRef<Record<string,string>>({});
+  const attentionVisitRef=useRef<AttentionVisit|null>(null);
   const tagResolver=useRef<((value:boolean)=>void)|null>(null);
   const [takingNext,setTakingNext]=useState(false);
   const [replies,setReplies]=useState<ReplyAlert[]>([]);
@@ -2035,6 +2037,7 @@ export default function Home() {
       }
 
       const sessionId = selected.session.id;
+      if(activeSessionIdRef.current===sessionId)attentionVisitRef.current={sessionId,engaged:true};
 
       setPreparedTemplate(null);
       setTemplateOpen(false);
@@ -2080,6 +2083,7 @@ export default function Home() {
   function removeClosedConversation(sessionId: string,keepChat=false) {
     // A successful close is definitive; never re-open that chat just to refresh it.
     setSessions((current) => current.filter((item) => item.id !== sessionId));
+    if(attentionVisitRef.current?.sessionId===sessionId)attentionVisitRef.current=null;
     if (!keepChat && activeSessionIdRef.current === sessionId) {
       activeSessionIdRef.current = "";
       setSelected((current) =>
@@ -2101,16 +2105,15 @@ export default function Home() {
     sessionId: string,
     silent = false,
     afterCreatedAt = "",
-    skipNavigation = false,
+    automatic = false,
   ) {
     /*
      * El polling automático y la navegación manual usan solicitudes
      * independientes. Así una actualización silenciosa nunca invalida
      * el clic del usuario.
      */
-    if(!skipNavigation&&!silent&&selected&&selected.session.id!==sessionId){
-      if(!canNavigate(takingNextRef.current)||!await ensureAttentionTag())return;
-    }
+    // Opening and background refreshes never request an attention tag.
+    // Only explicit exit handlers below may do so.
     if (silent) {
       if (takingNextRef.current || activeSessionIdRef.current !== sessionId) return;
       if (silentConversationBusyRef.current) {
@@ -2280,6 +2283,10 @@ export default function Home() {
         });
       } else {
         const initialMessages = data.messages ?? [];
+        if (attentionVisitRef.current?.sessionId !== sessionId) {
+          attentionVisitRef.current = { sessionId, engaged: !automatic };
+        }
+        activeSessionIdRef.current = sessionId;
 
         setSelected({
           company,
@@ -2535,10 +2542,14 @@ export default function Home() {
     setTagCatalogReady(true);
   }
   async function ensureAttentionTag(){
-    if(!queueSettings.requireAttentionTag||!selected||selected.session.attentionStatus!=='human'||selected.session.assignedToUserId!==currentUser?.userId||selected.historyRestricted||selected.session.context?.internal_test||selected.session.context?.read_only_automation)return true;
-    if(getAttentionTag(selected.session))return true;
-    const contacted=selected.messages.some(m=>m.authorType==='advisor'&&!m.message?.startsWith('Plantilla enviada:')&&m.messageSource!=='automation'&&m.createdAt&&(!selected.session.takenAt||Date.parse(m.createdAt)>=Date.parse(selected.session.takenAt)-1000));
-    if(!contacted)return true;
+    if(!selected)return true;
+    const session=selected.session;
+    if(!requiresAttentionTagOnExit({
+      sessionId:session.id,visit:attentionVisitRef.current,required:queueSettings.requireAttentionTag,
+      ownHumanChat:session.attentionStatus==='human'&&Boolean(currentUser?.userId)&&session.assignedToUserId===currentUser?.userId,
+      restricted:Boolean(selected.historyRestricted),exempt:Boolean(session.context?.internal_test||session.context?.read_only_automation),
+      attentionTag:getAttentionTag(session),contactTags:selected.contact?.tags??[],
+    }))return true;
     return showTagDialog();
   }
   function dismissTag(accepted:boolean){
@@ -2560,8 +2571,33 @@ export default function Home() {
     }catch(e){setTagError(e instanceof Error?e.message:'No se pudo guardar.');}
     finally{setTagBusy(false);}
   }
+  function engageAttentionVisit(){
+    if(selected&&!loadingChat&&activeSessionIdRef.current===selected.session.id)
+      attentionVisitRef.current={sessionId:selected.session.id,engaged:true};
+  }
+  async function navigateToConversation(sessionId:string){
+    if(selected?.session.id===sessionId)return;
+    if(!canNavigate()||!await ensureAttentionTag())return;
+    await openConversation(sessionId);
+  }
   async function leaveChat(){
-    if(canNavigate()&&await ensureAttentionTag())setSelected(null);
+    if(!canNavigate()||!await ensureAttentionTag())return false;
+    attentionVisitRef.current=null;
+    activeSessionIdRef.current='';
+    setSelected(null);
+    const url=new URL(window.location.href);
+    if(url.searchParams.has('session')){
+      url.searchParams.delete('session');
+      window.history.replaceState(window.history.state,'',url);
+    }
+    return true;
+  }
+  async function beforeSidebarNavigate(href:string){
+    if(href==='/'){
+      await leaveChat();
+      return false;
+    }
+    return canNavigate()&&await ensureAttentionTag();
   }
   function canNavigate(ignoreClaim=false){
     if(!ignoreClaim&&takingNextRef.current||actionLoading||loadingChat||imageSending||attachmentSending||audioSending||recording||audioBlob||imageFiles.length||attachmentFile){
@@ -2574,17 +2610,18 @@ export default function Home() {
     return true;
   }
   async function goNext(){
-    if(!canNavigate()||!await ensureAttentionTag())return;
+    if(!canNavigate())return;
     const active=workloadRef.current.filter(r=>r.work_state==='active'&&r.session_id!==selected?.session.id);
     const reply=replies.find(r=>active.some(x=>x.session_id===r.id));
     const unseen=active.find(r=>r.reply_at&&Date.parse(r.reply_at)>(openedReplies.current.get(r.session_id)??0));
     const fallback=active.find(r=>!openedReplies.current.has(r.session_id));
     const next=reply||(unseen?{id:unseen.session_id,at:unseen.reply_at!}:fallback?{id:fallback.session_id,at:fallback.last_customer_at||new Date().toISOString()}:undefined);
     if(!next&&workloadRef.current.filter(r=>r.work_state==='active').length>=queueSettings.activeLimit){
-      const target=active[0];if(target){await openConversation(target.session_id);return;}
+      const target=active[0];if(target){if(await ensureAttentionTag())await openConversation(target.session_id);return;}
       setQueueNote('Capacidad completa. Continúa con tus conversaciones activas.');return;
     }
-    if(!next){if(canTakeNext&&queueSettings.takeNextEnabled)await takeNextConversation();return;}
+    if(!next){if(canTakeNext&&queueSettings.takeNextEnabled&&await ensureAttentionTag())await takeNextConversation();return;}
+    if(!await ensureAttentionTag())return;
     takingNextRef.current=true;setTakingNext(true);
     try{
       await openConversation(next.id);
@@ -2764,6 +2801,7 @@ export default function Home() {
         // immediately instead of waiting for a full list AND chat reload.
         // Background polling continues to reconcile concurrent events.
         const confirmed = data.session;
+        if(activeSessionIdRef.current===sessionId)attentionVisitRef.current={sessionId,engaged:true};
         setSelected((current) =>
           current?.session.id === sessionId
             ? { ...current, session: { ...current.session, ...confirmed } }
@@ -4798,6 +4836,7 @@ export default function Home() {
       <AppSidebar
         companyName={currentUser?.companyName ?? "Empresa"}
         hideMobileNavigation={Boolean(selected)}
+        beforeNavigate={beforeSidebarNavigate}
       />
 
       <section className="workspace">
@@ -5248,7 +5287,7 @@ export default function Home() {
                         return;
                       }
 
-                      void openConversation(session.id);
+                      void navigateToConversation(session.id);
                     }}
                   >
                     <span className="avatar" aria-hidden="true">
@@ -5445,7 +5484,7 @@ export default function Home() {
                               role="menuitem"
                               onClick={() => {
                                 setMobileActionsOpen(false);
-                                void ensureAttentionTag().then(ok=>{if(ok)window.location.assign("/clientes")});
+                                void beforeSidebarNavigate('/clientes').then(ok=>{if(ok)window.location.assign("/clientes")});
                               }}
                             >
                               Ir a Clientes
@@ -5673,7 +5712,7 @@ export default function Home() {
                   </div>
                 ) : null}
 
-                <div className="message-feed" ref={messageFeedRef}>
+                <div className="message-feed" ref={messageFeedRef} onPointerDown={engageAttentionVisit} onWheel={engageAttentionVisit} onKeyDown={engageAttentionVisit}>
                   {loadingChat ? (
                     <p className="feed-loading">Abriendo historial…</p>
                   ) : null}
@@ -5967,7 +6006,7 @@ export default function Home() {
                     </button>
                   </form>
                 ) : selected.session.attentionStatus === "human" ? (
-                  <form className="reply-box" onSubmit={sendMessage}>
+                  <form className="reply-box" onSubmit={sendMessage} onFocusCapture={engageAttentionVisit} onPointerDown={engageAttentionVisit}>
                     {recording || (audioBlob && audioPreviewUrl) ? (
                       <div
                         className={`wa-audio-composer ${
