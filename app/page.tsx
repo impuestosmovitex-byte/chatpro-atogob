@@ -2499,7 +2499,7 @@ export default function Home() {
       if(!response.ok||!data.ok) throw new Error(data.error||'No se pudo tomar la siguiente conversación.');
       if(!data.sessionId){setQueueNote('No hay conversaciones pendientes disponibles.');return;}
       if(data.channel==='whatsapp'||data.channel==='instagram'||data.channel==='messenger') setChannelFilter(data.channel);
-      setUnreadOnly(false);setAdvisorFilter('');setFilter('all');setCategoryFilter('all');
+      setMobileSearch('');setUnreadOnly(false);setAdvisorFilter('');setFilter('all');setCategoryFilter('all');
       await openConversation(data.sessionId);
       await loadList(false,{reset:true});
     }catch(caught){setQueueNote(caught instanceof Error?caught.message:'No se pudo tomar la conversación.');}
@@ -4518,7 +4518,7 @@ export default function Home() {
   const replySession=replyTarget?sessions.find(s=>s.id===replyTarget.id&&!s.restricted):null;
   const nextControl=(inside:boolean)=> replyTarget||canTakeNext&&queueSettings.takeNextEnabled ? (
     <button className="mw-next" type="button" disabled={takingNext||actionLoading||loadingChat} onClick={()=>void goNext()} aria-label={replyTarget?'Abrir respuesta de cliente':'Tomar siguiente conversación'}>
-      {takingNext?'Abriendo…':replyTarget?'Volver ('+replies.length+')':inside?'Siguiente →':'Iniciar →'}
+      {takingNext?'Abriendo…':replyTarget?'Siguiente ('+replies.length+')':inside?'Siguiente →':'Iniciar →'}
     </button>):null;
   const visibleConversationCount = displayedSessions.length;
 
@@ -4556,6 +4556,11 @@ export default function Home() {
       .mw-context button{color:#12583f;background:#e2f6eb;font-weight:600;border:0;border-radius:8px;padding:8px;cursor:pointer}
       .mw-note{position:fixed;z-index:9999;top:calc(72px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);padding:10px 16px;background:#15283c;color:white;border-radius:12px;font-size:14px;width:max-content;max-width:90vw}
       @media(max-width:850px){
+      html[data-mw1-unified-channels="all"] .chatpro-shell .conversation-row .conversation-summary::after{display:none!important}
+      .chatpro-shell .conversation-row .avatar{overflow:visible!important}
+      .chatpro-shell .conversation-row .avatar img{border-radius:50%}
+      .chatpro-shell .mw1-mobile-channel-control{margin-top:2px}
+      .chatpro-shell .mw1-mobile-channel-control select{height:34px;font-size:13px}
       .chatpro-shell .list-panel-heading{padding:8px 12px!important;min-height:0!important;gap:6px!important}
       .chatpro-shell .list-panel-heading h2{font-size:20px!important}
       .chatpro-shell .list-panel-heading p,.chatpro-shell .mobile-list-eyebrow{display:none!important}
@@ -4947,7 +4952,7 @@ export default function Home() {
                 </p>
               </div>
               {!selected?nextControl(false):null}
-              <button type="button" aria-label="Orden de atención" title="Orden de atención" onClick={()=>setShowOrder(v=>!v)} style={{border:0,background:'transparent',fontSize:20,cursor:'pointer'}}>⇅</button>
+              {filter==='all'&&!unreadOnly?<button type="button" aria-label="Orden de atención" title="Orden de atención" onClick={()=>setShowOrder(v=>!v)} style={{border:0,background:'transparent',fontSize:20,cursor:'pointer'}}>⇅</button>:null}
               <button
                 className="refresh-button"
                 type="button"
