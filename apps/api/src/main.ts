@@ -14,6 +14,8 @@ async function bootstrap() {
     extended: true,
   });
 
+  app.enableShutdownHooks(['SIGTERM', 'SIGINT']);
+
   await app.listen(process.env.PORT ?? 3001);
 }
 bootstrap();
