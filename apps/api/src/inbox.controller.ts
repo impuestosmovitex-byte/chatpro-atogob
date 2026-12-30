@@ -147,26 +147,23 @@ export class InboxController {
         new Date(left.lastMessageAt).getTime(),
     );
 
-    const isSearch = Boolean(search.trim());
-
     const sessions = mergedSessions
       .filter((session) => !this.isInternalTestSession(session))
       .map((session) => {
         const takeAvailability =
           this.takeAvailability(actor, session, settings);
         const canView = this.canView(actor, session);
-        const restricted =
-          isSearch &&
-          !canView &&
-          takeAvailability.takeAvailable !== true;
+        const restricted = !canView;
 
         return {
           ...session,
+          ...(restricted ? { customerPhone: '', context: { channel: session.context?.channel }, pendingCount: 0, pendingSince: null } : {}),
           queueWaitSince: restricted ? null : queueById.get(session.id)?.row.wait_since ?? null,
           queueUrgent: !restricted && queueById.get(session.id)?.row.urgent === true,
           queueRank: restricted ? null : queueById.get(session.id)?.rank ?? null,
           workState: restricted?null:workloadMap.get(session.id)?.work_state??null,
           ...takeAvailability,
+          takeAvailable: session.context?.read_only_automation === true ? false : takeAvailability.takeAvailable,
           restricted,
           contact: restricted
             ? null
@@ -181,21 +178,17 @@ export class InboxController {
       })
       .filter(
         (session) =>
-          isSearch ||
-          this.canView(actor, session) ||
-          session.takeAvailable === true,
+          !session.restricted || session.takeAvailable === true,
       );
 
     return {
       ok: true,
       ...payload,
-      pendingTotal:
-        payload.pendingTotal +
-        socialSessions.reduce(
-          (total, session) =>
-            total + Math.max(0, session.pendingCount),
-          0,
-        ),
+      viewScope: this.inboxViewScope(actor, settings),
+      pendingTotal: this.inboxViewScope(actor, settings).team &&
+        this.inboxViewScope(actor, settings).ai && this.inboxViewScope(actor, settings).waiting
+        ? payload.pendingTotal + socialSessions.reduce((total, session)=>total+Math.max(0,session.pendingCount),0)
+        : sessions.reduce((total,session)=>total+Math.max(0,session.pendingCount),0),
       sessions: sessions.sort((a,b)=>{
         const ar=a.queueRank,br=b.queueRank;
         if(ar!==null||br!==null) return (ar??Number.MAX_SAFE_INTEGER)-(br??Number.MAX_SAFE_INTEGER);
@@ -376,6 +369,7 @@ export class InboxController {
       conversation.session.context?.read_only_automation === true;
 
     if (readonlyAutomation) {
+      this.assertView(actor, conversation.session);
       // actor() has checked the active user, company and inbox.view;
       // never show take/send/transfer actions on a synthetic thread.
       return {
@@ -422,8 +416,8 @@ export class InboxController {
       return {
         ok: true,
         company: conversation.company,
-        session,
-        contact: conversation.contact ?? null,
+        session: { ...session, customerPhone: '', context: { channel: session.context?.channel }, pendingCount: 0, pendingSince: null, lastCustomerMessageAt: null },
+        contact: null,
         messages: [],
         historyRestricted: true,
       };
@@ -3024,13 +3018,26 @@ export class InboxController {
   ) {
     return session.customerPhone === INTERNAL_TEST_PHONE;
   }
-  private canView(
-    _actor: Actor,
-    _session: ConversationSession | InboxSessionSummary,
-  ) {
-    // actor() ya validó empresa, membresía activa e inbox.view.
-    // La asignación controla quién gestiona/responde, no quién puede ver.
-    return true;
+  private inboxViewScope(actor: Actor, settings: { advisorsCanTakeAi: boolean }) {
+    const has = (key: string) => actor.isFullAccess || actor.permissions.has(key);
+    const takeAll = has('inbox.take_all');
+    return {
+      own: has('inbox.view_own') || has('inbox.view_team'),
+      team: has('inbox.view_team') || takeAll,
+      ai: has('inbox.view_ai') || takeAll || has('inbox.take_ai') || (has('inbox.take') && settings.advisorsCanTakeAi),
+      waiting: has('inbox.view_waiting') || takeAll || has('inbox.take_waiting') || has('inbox.take'),
+    };
+  }
+  private canView(actor: Actor, session: ConversationSession | InboxSessionSummary) {
+    if (actor.isFullAccess) return true;
+    const has = (key: string) => actor.permissions.has(key);
+    if (session.context?.read_only_automation === true) return has('inbox.view_ai');
+    if (session.attentionStatus === 'human' || session.attentionStatus === 'closed') {
+      return has('inbox.view_team') || (session.assignedToUserId === actor.userId && has('inbox.view_own'));
+    }
+    if (session.attentionStatus === 'waiting') return has('inbox.view_waiting');
+    if (session.attentionStatus === 'ai') return has('inbox.view_ai');
+    return false;
   }
   private assertView(actor: Actor, session: ConversationSession) {
     if (!this.canView(actor, session))
