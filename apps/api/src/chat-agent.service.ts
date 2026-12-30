@@ -3588,6 +3588,7 @@ export class ChatAgentService {
       '- El campo reason debe ser una frase breve, máximo 120 caracteres. El campo summary debe entenderse por sí solo y no debe repetir el motivo.',
       '',
       'CONFIGURACIÓN DE RESPUESTA Y FLUJO ACTIVO:',
+      '- Si el área aún no está clasificada, las secciones de ventas, servicio y checkout son contexto autorizado: aplica únicamente la que corresponde a la intención actual, sin iniciar compras, consultas privadas ni acciones no solicitadas.',
       commercialRules,
       ...(knowledgeRules
         ? [
@@ -3660,10 +3661,13 @@ export class ChatAgentService {
               ['payment_instructions', 'Medios de pago'],
             ]
           : [
-              // Payment and delivery information is common to all conversations,
-              // even before a customer selects an area or starts a cart.
+              // Before classification, the full tenant policy is available.
+              // Apply only the section relevant to the customer's actual intent.
+              ['sales_instructions', 'Proceso de ventas (solo si corresponde)'],
+              ['service_instructions', 'Servicio al cliente y postventa (solo si corresponde)'],
               ['shipping_instructions', 'Ciudades y envíos'],
               ['payment_instructions', 'Medios de pago'],
+              ['checkout_instructions', 'Regla para entregar checkout (solo si corresponde)'],
             ];
 
     const lines = labels
