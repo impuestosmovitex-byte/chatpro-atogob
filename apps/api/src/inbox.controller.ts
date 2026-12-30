@@ -75,6 +75,7 @@ export class InboxController {
     @Query('includeAutomations') includeAutomations = 'true',
     @Query('search') search = '',
     @Query('advisor') advisor = '',
+    @Query('order') order = 'company',
   ) {
     this.authorize(key);
 
@@ -92,8 +93,10 @@ export class InboxController {
     );
 
     const queueSettings = readQueueSettings(profile.settings?.inbox_queue);
-    const [queueRows,workloadResult]=await Promise.all([
-      this.loadQueueRows(profile.id,queueSettings),
+    const candidateSettings = order==='recent'?{...queueSettings,mode:'recent' as const,prioritizeExpiry:false}:order==='oldest'?{...queueSettings,mode:'fifo' as const,prioritizeExpiry:false}:order==='expiry'?{...queueSettings,mode:'fifo' as const,prioritizeExpiry:true}:queueSettings;
+    const [queueRows,workloadResult,settings]=await Promise.all([
+      this.loadQueueRows(profile.id,candidateSettings),
+      this.getAiTakeSettings(profile.id),
       actor.userId?this.supabaseService.getClient().rpc('mw1_workload',{p_company:profile.id,p_user:actor.userId,p_limit:queueSettings.activeLimit,p_idle:queueSettings.idleMinutes}):Promise.resolve({data:[],error:null})
     ]);
     const workload=(workloadResult.data??[]) as Array<{session_id:string;channel:string;work_state:string;last_customer_at:string|null;reply_at:string|null;attention_tag:string|null}>;
@@ -108,9 +111,15 @@ export class InboxController {
     // Permissions are verified first. These four read-only queries are
     // independent: running them concurrently avoids serial round trips
     // each time a company refreshes the unified inbox.
-    const [settings, payload, socialSessions, automationSessions] =
+    const has = (key:string)=>actor.isFullAccess||actor.permissions.has(key);
+    const visibility = {
+      isFullAccess:actor.isFullAccess,userId:actor.userId,
+      canViewOwn:has('inbox.view_own'),canViewAi:has('inbox.view_ai'),canViewWaiting:has('inbox.view_waiting'),canViewTeam:has('inbox.view_team'),
+      canTakeAi:has('inbox.take_ai'),canTakeWaiting:has('inbox.take_waiting'),canTakeAll:has('inbox.take_all'),canTakeLegacy:has('inbox.take'),
+      ...settings,
+    };
+    const [payload, socialSessions, automationSessions] =
       await Promise.all([
-        this.getAiTakeSettings(profile.id),
         this.conversationMemoryService.listInboxSessions(
           companySlug,
           {
@@ -120,6 +129,8 @@ export class InboxController {
             search,
             advisorUserId: advisor,
             queueIds: waQueueIds,
+            visibility,
+            order,
           },
         ),
         this.metaSocialInboxService.listSessions(profile.id, {
@@ -128,8 +139,11 @@ export class InboxController {
           search,
           advisorUserId: advisor,
           queueIds: socialQueueIds,
+          visibility,
+          order,
+          offset:Number(offset),
         }),
-        includeAutomations === 'false'
+        includeAutomations === 'false' || !has('inbox.view_ai')
           ? Promise.resolve([])
           : this.conversationMemoryService.listAutomaticOnlyInboxSessions(
               companySlug,
@@ -185,8 +199,7 @@ export class InboxController {
       ok: true,
       ...payload,
       viewScope: this.inboxViewScope(actor, settings),
-      pendingTotal: this.inboxViewScope(actor, settings).team &&
-        this.inboxViewScope(actor, settings).ai && this.inboxViewScope(actor, settings).waiting
+      pendingTotal: has('inbox.view_team') && has('inbox.view_ai') && has('inbox.view_waiting')
         ? payload.pendingTotal + socialSessions.reduce((total, session)=>total+Math.max(0,session.pendingCount),0)
         : sessions.reduce((total,session)=>total+Math.max(0,session.pendingCount),0),
       sessions: sessions.sort((a,b)=>{
