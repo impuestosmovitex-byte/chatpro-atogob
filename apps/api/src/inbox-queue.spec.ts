@@ -1,3 +1,4 @@
+import {WhatsappMessagingService} from './whatsapp-messaging.service';
 import {canClaimNext,queueIdsFor,readQueueSettings,type QueueRow} from './inbox-queue';
 import {InboxController} from './inbox.controller';
 describe('multi-tenant queue',()=>{
@@ -30,5 +31,17 @@ describe('multi-tenant queue',()=>{
   ctrl.actor.mockResolvedValueOnce({userId:'advisor-a',fullName:'Asesor',permissions:new Set(['inbox.take_waiting']),isFullAccess:false});
   expect(await ctrl.takeNextConversation('key','user','advisor-a','Asesor','company-a','advisor','tenant-a')).toEqual({ok:true,sessionId:'session-a',channel:'whatsapp'});
   expect(rpc).toHaveBeenCalledWith('mw1_claim_next_conversation',expect.objectContaining({p_company:'company-a',p_user:'advisor-a'}));
+ });
+});
+
+describe('Interactive area menu',()=>{
+ it('uses only supported menus and honors opt out',()=>{
+ const api:any=Object.create(WhatsappMessagingService.prototype);
+ const menu='Hola\n\n1. Ventas\n2. Servicio al cliente\n3. Otros asuntos';
+ const end='\n\nRespóndeme con el número o el nombre de la opción.';
+ expect(api.areaMenu(menu+end).action.buttons.map((b:any)=>b.reply.title)).toEqual(['Ventas','Servicio al cliente','Otros asuntos']);
+ expect(api.areaMenu(menu+'\n4. Otra'+end)).toBeNull();
+ expect(api.areaMenu('Texto del asesor')).toBeNull();
+ expect(readQueueSettings({areaButtons:false}).areaButtons).toBe(false);
  });
 });

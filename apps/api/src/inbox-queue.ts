@@ -1,7 +1,7 @@
-export type QueueSettings = { mode:'fifo'|'recent'|'mixed'; prioritizeExpiry:boolean; takeNextEnabled:boolean };
+export type QueueSettings = { areaButtons?:boolean; mode:'fifo'|'recent'|'mixed'; prioritizeExpiry:boolean; takeNextEnabled:boolean };
 export function readQueueSettings(value: unknown): QueueSettings {
  const s=value && typeof value==='object' && !Array.isArray(value) ? value as Record<string,unknown> : {};
- return {mode:s.mode==='fifo'||s.mode==='recent'?s.mode:'mixed',prioritizeExpiry:s.prioritizeExpiry!==false,takeNextEnabled:s.takeNextEnabled!==false};
+ return {...(s.areaButtons===false?{areaButtons:false}:{}),mode:s.mode==='fifo'||s.mode==='recent'?s.mode:'mixed',prioritizeExpiry:s.prioritizeExpiry!==false,takeNextEnabled:s.takeNextEnabled!==false};
 }
 export type QueueRow={session_id:string;channel:string;attention_status:string;wait_since:string|null;last_customer_at:string|null;urgent:boolean;assigned_user:string|null};
 export function queueIdsFor(rows:QueueRow[], channel:'whatsapp'|'social',status:string,advisor:string,offset:number,limit:number):string[]{

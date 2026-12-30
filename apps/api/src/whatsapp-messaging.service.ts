@@ -88,6 +88,18 @@ export class WhatsappMessagingService {
     };
   }
 
+  private areaMenu(body:string) {
+    const suffix='\n\nRespóndeme con el número o el nombre de la opción.';
+    if(!body.endsWith(suffix)) return null;
+    const parts=body.slice(0,-suffix.length).split('\n\n');
+    const lines=parts.pop()?.split('\n')||[];
+    const welcome=parts.join('\n\n').trim();
+    if(!welcome||welcome.length>1024||!lines.length||lines.length>3) return null;
+    const titles=lines.map((line,i)=>line.startsWith((i+1)+'. ')?line.slice(3).trim():'');
+    if(titles.some(x=>!x||x.length>20)||new Set(titles.map(x=>x.toLowerCase())).size!==titles.length) return null;
+    return {type:'button',body:{text:welcome},action:{buttons:titles.map((title,i)=>({type:'reply',reply:{id:'mw1_area_'+(i+1),title}}))}};
+  }
+
   async sendText(
     companyId: string,
     to: string,
@@ -97,6 +109,13 @@ export class WhatsappMessagingService {
     const channel = await this.resolveChannel(companyId);
     const replyTo = replyToProviderMessageId?.trim() || '';
 
+    const interactive=this.areaMenu(body);
+    if(interactive) {
+      try {return await this.send(channel,{messaging_product:'whatsapp',to,type:'interactive',interactive,...whatsappQuotedReplyContext(replyTo)});}
+      catch(error){
+        if(!(error instanceof Error) || !error.message.startsWith('Meta no aceptó el mensaje:') || !/"code"\s*:\s*(100|131009|131008)\b/.test(error.message)) throw error;
+      }
+    }
     return this.send(channel, {
       messaging_product: 'whatsapp',
       to,
