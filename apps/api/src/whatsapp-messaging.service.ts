@@ -1,3 +1,4 @@
+import { FOLLOWUP_TEXT, FOLLOWUP_BUTTON_HISTORY, followupInteractivePayload } from './preventive-followup-policy';
 import { whatsappQuotedReplyContext } from './whatsapp-reply-context';
 import { Injectable } from '@nestjs/common';
 import { spawn } from 'node:child_process';
@@ -123,6 +124,23 @@ export class WhatsappMessagingService {
       text: { body },
       ...whatsappQuotedReplyContext(replyTo),
     });
+  }
+
+  async sendPreventiveCheckIn(companyId: string, to: string): Promise<WhatsappSendResult & { historyText: string }> {
+    const channel = await this.resolveChannel(companyId);
+    try {
+      const sent = await this.send(channel, {
+        messaging_product: 'whatsapp', to, type: 'interactive', interactive: followupInteractivePayload(),
+      });
+      return { ...sent, historyText: FOLLOWUP_BUTTON_HISTORY };
+    } catch (error) {
+      // Only a definitive unsupported/invalid button rejection permits a
+      // text fallback; ambiguous network errors must never send twice.
+      if (!(error instanceof Error) || !error.message.startsWith('Meta no aceptó el mensaje:') ||
+          !/"code"\s*:\s*(100|131009|131008)\b/.test(error.message)) throw error;
+      const sent = await this.sendText(companyId, to, FOLLOWUP_TEXT);
+      return { ...sent, historyText: FOLLOWUP_TEXT };
+    }
   }
 
   async sendAudio(
