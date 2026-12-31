@@ -1,3 +1,4 @@
+import { FollowupReply, isCurrentFollowupReply } from './preventive-followup-policy';
 import { readQueueSettings } from './inbox-queue';
 import { formatConfiguredSupportHours, type SupportHoursRow } from './support-hours-message';
 import {
@@ -1696,6 +1697,74 @@ export class ConversationMemoryService {
     const saved = await close.select('id').maybeSingle();
     if (saved.error) throw saved.error;
     return Boolean(saved.data);
+  }
+
+  // Apply only a reply to the exact last preventive message (including old
+  // text-only followups). Tenant, assignment and current history are checked
+  // before the compare-and-set, so a newer inbound/transfer wins.
+  async applyPreventiveFollowupReply(input: {
+    companyId: string; sessionId: string; inboundId: string; quotedId?: string | null;
+    reply: FollowupReply; isStillCurrent: () => boolean;
+  }): Promise<ConversationSession | null> {
+    const db = this.supabaseService.getClient();
+    const rowResult = await db.from('conversation_sessions')
+      .select('id,attention_status,assigned_to_user_id,assigned_to_name,updated_at,last_message_at,pending_count,pending_since,context,stage')
+      .eq('company_id',input.companyId).eq('id',input.sessionId).eq('channel','whatsapp').maybeSingle();
+    if (rowResult.error) throw rowResult.error;
+    const row = rowResult.data;
+    if (!row || !row.updated_at || !row.last_message_at || row.context?.internal_test || row.context?.read_only_automation) return null;
+    const history = await db.from('conversations')
+      .select('author_type,message,provider_message_id,message_source')
+      .eq('company_id',input.companyId).eq('session_id',input.sessionId)
+      .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(2);
+    if (history.error) throw history.error;
+    const [current, previous] = history.data || [];
+    if (!previous?.provider_message_id || previous.message_source !== 'preventive_followup') return null;
+    const attempt = await db.from('mw1_preventive_followup_attempts').select('provider_message_id')
+      .eq('company_id',input.companyId).eq('session_id',input.sessionId).eq('channel','whatsapp')
+      .eq('status','sent').eq('provider_message_id',previous.provider_message_id).limit(1).maybeSingle();
+    if (attempt.error) throw attempt.error;
+    if (!isCurrentFollowupReply({
+      current, previous, inboundId:input.inboundId, quotedId:input.quotedId,
+      attemptProviderId:attempt.data?.provider_message_id,
+      status:row.attention_status, assigned:Boolean(row.assigned_to_user_id || row.assigned_to_name),
+    }) || !input.isStillCurrent()) return null;
+    const now = new Date().toISOString();
+    const context = { ...(row.context || {}) } as JsonObject;
+    const handoff = context.handoff;
+    if (handoff && typeof handoff === 'object' && !Array.isArray(handoff)) {
+      context.handoff = { ...handoff as JsonObject, status:input.reply==='resolved'?'resolved':'resumed_ai', updated_at:now };
+    }
+    context.mw1_preventive_followup_reply = {
+      result:input.reply, inbound_provider_id:input.inboundId,
+      followup_provider_id:previous.provider_message_id, confirmed_at:now,
+    };
+    const patch:Record<string,unknown> = {
+      context, attention_status:input.reply==='resolved'?'closed':'ai',
+      assigned_to_user_id:null,assigned_to_name:null,taken_at:null,
+      closed_at:input.reply==='resolved'?now:null,updated_at:now,
+    };
+    if (input.reply==='resolved') Object.assign(patch,{pending_count:0,pending_since:null});
+    else if (row.stage==='main'||row.stage==='area_menu') patch.stage='active';
+    let update = db.from('conversation_sessions').update(patch)
+      .eq('company_id',input.companyId).eq('id',input.sessionId).eq('channel','whatsapp')
+      .eq('attention_status',row.attention_status).is('assigned_to_user_id',null)
+      .eq('updated_at',row.updated_at).eq('last_message_at',row.last_message_at);
+    update = row.assigned_to_name == null ? update.is('assigned_to_name',null) : update.eq('assigned_to_name',row.assigned_to_name);
+    update = row.pending_count == null ? update.is('pending_count',null) : update.eq('pending_count',row.pending_count);
+    const result = await update.select(SESSION_FIELDS).maybeSingle();
+    if (result.error) throw result.error;
+    if (!result.data) return null;
+    if (input.reply==='resolved') {
+      const closed = this.toSession(result.data);
+      try {
+        await this.conversationEventsService.record({
+          companyId:input.companyId,sessionId:input.sessionId,customerPhone:closed.customerPhone,
+          eventType:'conversation_closed',eventSource:'system',
+        });
+      } catch { /* confirmed state remains authoritative */ }
+    }
+    return this.toSession(result.data);
   }
 
   async closeConversation(

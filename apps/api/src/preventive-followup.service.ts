@@ -5,7 +5,7 @@ import { WhatsappMessagingService } from './whatsapp-messaging.service';
 import { ConversationMemoryService } from './conversation-memory.service';
 import { MetaSocialAiService } from './meta-social-ai.service';
 import { activeTemporaryAutoReply } from './temporary-auto-reply';
-import { FOLLOWUP_TEXT, preventiveFollowup } from './preventive-followup-policy';
+import { FOLLOWUP_TEXT, isFollowupText, preventiveFollowup } from './preventive-followup-policy';
 
 export const PREVENTIVE_FOLLOWUP_CRON = '0 * * * *';
 const KEY = 'mw1_preventive_followup_attempts';
@@ -101,7 +101,7 @@ export class PreventiveFollowupService {
     const decision = preventiveFollowup({
       status:row.attention_status,lastInboundAt:inbound.data.created_at,lastAdvisorAt:advisor.data?.created_at || null,
       takenAt:row.taken_at,now:Date.now(),latestAuthor:latest.data.author_type,
-      latestSource:latest.data.message===FOLLOWUP_TEXT?'preventive_followup':null,
+      latestSource:isFollowupText(latest.data.message)?'preventive_followup':null,
       pendingHandoff:/^(pending|waiting)/.test(String(context.handoff?.status || '')),
       assigned:!!(row.assigned_to_user_id||row.assigned_to_name),
     });
@@ -130,18 +130,22 @@ export class PreventiveFollowupService {
     const cfg = await db.from('company_settings').select('settings').eq('company_id',companyId).maybeSingle();
     if (cfg.error || activeTemporaryAutoReply(cfg.data?.settings || {})) { await mark('cancelled'); return; }
     if(Date.now()-Date.parse(current.inboundAt)>=24*H-60_000){await mark('cancelled');return;}
-    let providerId: string;
+    let providerId: string, historyText = FOLLOWUP_TEXT;
     try {
-      providerId = channel === 'whatsapp'
-        ? (await this.whatsapp.sendText(companyId,current.recipient,FOLLOWUP_TEXT)).messageId
-        : await this.social.sendPreventiveFollowup({companyId,channel,recipientId:current.recipient,text:FOLLOWUP_TEXT});
+      if (channel === 'whatsapp') {
+        const sent = await this.whatsapp.sendPreventiveCheckIn(companyId,current.recipient);
+        providerId = sent.messageId;
+        historyText = sent.historyText;
+      } else {
+        providerId = await this.social.sendPreventiveFollowup({companyId,channel,recipientId:current.recipient,text:FOLLOWUP_TEXT});
+      }
       if(!providerId) throw new Error('No provider id');
     } catch { await mark('uncertain'); return; }
     // Provider accepted the message; never retry on persistence failure.
     await mark('sent',providerId);
     const now=new Date().toISOString();
     if(channel==='whatsapp'){
-      await this.memory.saveMessage({companyId,sessionId:id,customerPhone:current.recipient,message:FOLLOWUP_TEXT,sender:'assistant',authorType:'ai',providerMessageId:providerId,messageSource:'preventive_followup'});
+      await this.memory.saveMessage({companyId,sessionId:id,customerPhone:current.recipient,message:historyText,sender:'assistant',authorType:'ai',providerMessageId:providerId,messageSource:'preventive_followup'});
     } else {
       const saved=await db.from(t.messages).insert({company_id:companyId,session_id:id,channel,external_customer_id:current.recipient,provider_message_id:providerId,sender:'assistant',author_type:'assistant',message_type:'text',message:FOLLOWUP_TEXT,created_at:now});
       if(saved.error) throw saved.error;

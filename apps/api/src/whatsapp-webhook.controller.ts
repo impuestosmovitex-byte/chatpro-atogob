@@ -1,3 +1,4 @@
+import { isFollowupButtonId, parseFollowupReply } from './preventive-followup-policy';
 import { isActualPaymentEvidence } from './payment-image-evidence';
 import { humanRequestKind, simpleTrackingQuestion } from './resolve-before-handoff';
 import { splitWhatsappInboundWebhookMessages } from './whatsapp-webhook-batch';
@@ -329,6 +330,9 @@ export class WhatsappWebhookController implements BeforeApplicationShutdown {
       }
 
       const buttonText = this.getIncomingButtonText(message);
+      const interactiveId = message?.type === 'interactive' && typeof message?.interactive?.button_reply?.id === 'string'
+        ? message.interactive.button_reply.id.trim() : null;
+      const preventiveButtonId = isFollowupButtonId(interactiveId) ? interactiveId : null;
       const text =
         message.type === 'text'
           ? message.text?.body?.trim() ?? ''
@@ -359,7 +363,9 @@ export class WhatsappWebhookController implements BeforeApplicationShutdown {
           incomingMessageId,
           replyToProviderMessageId,
           suppressReply,
-          templateButton: Boolean(buttonText),
+          templateButton: Boolean(buttonText) && !preventiveButtonId,
+          preventiveButtonId,
+          unrelatedButton: Boolean(buttonText) && !preventiveButtonId,
         }),
       );
     } catch (error) {
@@ -3226,6 +3232,8 @@ export class WhatsappWebhookController implements BeforeApplicationShutdown {
     replyToProviderMessageId: string | null;
     suppressReply: boolean;
     templateButton: boolean;
+    preventiveButtonId?: string | null;
+    unrelatedButton?: boolean;
   }): Promise<void> {
     try {
       const integration =
@@ -3273,6 +3281,26 @@ export class WhatsappWebhookController implements BeforeApplicationShutdown {
       await this.conversationMemoryService.touchSession(session.id);
       if (await this.sendTemporaryCompanyReply(profile, session, input.phone)) return;
 
+      let preventiveHelp = false;
+      const followupReply = input.unrelatedButton ? null : parseFollowupReply(input.text,input.preventiveButtonId);
+      if (followupReply && input.incomingMessageId) {
+        try {
+          const updated = await this.conversationMemoryService.applyPreventiveFollowupReply({
+            companyId:profile.id,sessionId:session.id,inboundId:input.incomingMessageId,
+            quotedId:input.replyToProviderMessageId,reply:followupReply,
+            isStillCurrent:()=>this.isCurrentInboundMessage(
+              `${input.incomingPhoneNumberId}:${input.phone}`,input.incomingMessageId),
+          });
+          if (updated) {
+            if (followupReply==='resolved') return; // history retained, no extra message or pending case
+            session=updated;
+            preventiveHelp=true;
+          }
+        } catch {
+          console.warn('[ChatPro][preventive-followup] Reply could not be applied; preserve conversation');
+        }
+      }
+
       // Resolve the exact automation that the customer replied to,
       // including ordinary text replies quoting a previously sent template.
       // A unique execution event_key (shopify-order:<id>) is NOT the
@@ -3305,7 +3333,7 @@ export class WhatsappWebhookController implements BeforeApplicationShutdown {
       }
 
       const bindingEventKey = bindingEventForAutomation(repliedAutomation);
-      if (input.templateButton || explicitAutomationReply || repliedAutomation) {
+      if (!preventiveHelp && (input.templateButton || explicitAutomationReply || repliedAutomation)) {
         // With a proven quoted automated message, NEVER look up an action
         // from an unrelated template sharing the same button text.
         const buttonAction =
@@ -3491,7 +3519,10 @@ export class WhatsappWebhookController implements BeforeApplicationShutdown {
 
       try {
         const reply = (
-          explicitClosure ? EXPLICIT_FAREWELL : await this.resolveReply(profile, session, input.text)
+          explicitClosure ? EXPLICIT_FAREWELL : await this.resolveReply(profile, session,
+            preventiveHelp
+              ? 'El cliente confirmó que aún necesita ayuda con la solicitud anterior. Retoma el caso del historial y del resumen de transferencia; consulta los sistemas conectados y las instrucciones de esta empresa antes de responder. Si faltan datos, pregunta solo lo necesario. Si no puedes resolverlo, transfiere al área correcta. No reinicies la conversación ni des por solucionado el caso.'
+              : input.text)
         ).trim();
 
         if (this.shouldSuppressExternalAutomationReply(reply)) {
